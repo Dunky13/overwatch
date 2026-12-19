@@ -1,0 +1,38 @@
+[Unit]
+Description=Overwatch hub
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=overwatch
+Group=overwatch
+WorkingDirectory=/opt/overwatch/apps/hub
+EnvironmentFile=/etc/overwatch/hub.env
+Environment=NODE_ENV=production HOST=0.0.0.0 PORT=8787 WEB_DIST=/opt/overwatch/apps/web/dist
+# env resolves node from PATH (/usr/local/bin for the verified tarball install, /usr/bin for distro packages).
+ExecStart=/usr/bin/env node dist/server.js
+Restart=always
+RestartSec=5
+StateDirectory=overwatch
+StateDirectoryMode=0700
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+# AF_NETLINK: interface enumeration (mDNS advertisement); without it Node fails with errno 97.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

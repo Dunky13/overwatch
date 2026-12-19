@@ -1,0 +1,14 @@
+# Optional daily hub update. NOT enabled by install-hub.sh. To enable:
+#   install -m 0644 /opt/overwatch/deploy/systemd/overwatch-hub-update.{service,timer} /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now overwatch-hub-update.timer
+# Disable again with: systemctl disable --now overwatch-hub-update.timer
+[Unit]
+Description=Daily Overwatch hub update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

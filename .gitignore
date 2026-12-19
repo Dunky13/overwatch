@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+*.sqlite
+*.sqlite-*
+.env
+.env.*
+!.env.example
+.data/
+.pnpm-store/

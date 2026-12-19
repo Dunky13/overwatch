@@ -1,0 +1,72 @@
+import { useIntegration } from "./queries.ts";
+
+// Typed snapshot accessors: null while loading, not configured or before the first poll.
+export function useProxmoxData() {
+  const q = useIntegration("proxmox");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "proxmox" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+export function useOpnsenseData() {
+  const q = useIntegration("opnsense");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "opnsense" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+export function useForgesData() {
+  const q = useIntegration("forges");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "forges" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+export function useK3sData() {
+  const q = useIntegration("k3s");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "k3s" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+export function useTailscaleData() {
+  const q = useIntegration("tailscale");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "tailscale" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+export function usePrinterData() {
+  const q = useIntegration("printer");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "printer" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+
+export function usePrinter3dData() {
+  const q = useIntegration("printer3d");
+  return {
+    status: q.data?.status ?? null,
+    data: q.data?.snapshot?.id === "printer3d" ? q.data.snapshot.data : null,
+    pending: q.isPending,
+  };
+}
+
+// Why an integration-backed number is missing, so a KPI never claims "not configured" while it is loading or failing.
+export function missingCaption(
+  name: string,
+  i: { status: { status: string; reason: string | null } | null; pending: boolean },
+): string {
+  if (i.pending) return "Loading…";
+  if (i.status?.status === "error") return `${name} unreachable`;
+  if (i.status?.reason === "not started") return "Waiting for the first poll";
+  if (i.status?.status === "not-configured") return `${name} not configured`;
+  return "No data yet";
+}

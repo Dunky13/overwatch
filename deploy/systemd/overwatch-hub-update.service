@@ -1,0 +1,8 @@
+[Unit]
+Description=Update the Overwatch hub to the newest signed hub-v* tag
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/overwatch/deploy/update-hub.sh latest

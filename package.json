@@ -1,0 +1,20 @@
+{
+  "name": "overwatch",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "pnpm --parallel --filter @overwatch/hub --filter @overwatch/web --if-present run \"/^dev(:seed)?$/\"",
+    "build": "pnpm -r build",
+    "lint": "oxlint . && oxfmt --check .",
+    "format": "oxfmt .",
+    "check": "pnpm -r typecheck && pnpm lint && pnpm -r test"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.82.0",
+    "oxlint": "^1.97.0"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "packageManager": "pnpm@10.20.0"
+}

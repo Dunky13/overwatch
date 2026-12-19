@@ -1,0 +1,24 @@
+# PVE host with `[executor] enabled = true`: community scripts run `pct`, `pvesh`, apt etc. as root and
+# write to /etc/pve, the rootfs storage and /var/lib/vz, so the collector hardening has to be relaxed.
+# Install as /etc/systemd/system/overwatchd.service.d/executor.conf, then:
+#   systemctl daemon-reload && systemctl restart overwatchd
+# Only enable this on the hypervisor; every other host keeps the default unit.
+[Service]
+User=root
+NoNewPrivileges=no
+ProtectSystem=no
+ProtectHome=no
+PrivateTmp=no
+PrivateDevices=no
+ProtectKernelTunables=no
+ProtectKernelModules=no
+ProtectControlGroups=no
+RestrictSUIDSGID=no
+RestrictNamespaces=no
+# Empty assignment undoes the base unit's restriction (systemd.exec(5), RestrictAddressFamilies=).
+RestrictAddressFamilies=
+# `~` with an empty list = invert the empty set = all capabilities. (A bare `CapabilityBoundingSet=` would
+# set an EMPTY bounding set, which strips even root's capabilities; systemd.exec(5), CapabilityBoundingSet=.)
+CapabilityBoundingSet=~
+MemoryMax=infinity
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

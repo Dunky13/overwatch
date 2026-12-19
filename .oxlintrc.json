@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc"],
+  "categories": { "correctness": "error", "suspicious": "warn" },
+  "rules": {
+    "typescript/no-explicit-any": "error",
+    "typescript/consistent-type-assertions": ["error", { "assertionStyle": "never" }],
+    "no-unused-vars": ["error", { "argsIgnorePattern": "^_", "varsIgnorePattern": "^_" }],
+    "oxc/no-async-endpoint-handlers": "off",
+    "unicorn/consistent-function-scoping": "off",
+    "no-underscore-dangle": ["warn", { "allow": ["__GIT_SHA__"] }]
+  },
+  "ignorePatterns": [
+    ".pnpm-store/**",
+    "**/dist/**",
+    "daemon/**",
+    "apps/hub/drizzle/**",
+    "**/schema/**",
+    "node_modules/**"
+  ]
+}

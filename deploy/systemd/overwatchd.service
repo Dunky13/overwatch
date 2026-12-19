@@ -1,0 +1,40 @@
+[Unit]
+Description=Overwatch daemon (overwatchd)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Collector mode: unprivileged, read-only. For the PVE executor see executor.conf.example.
+User=@USER@
+ExecStart=@BIN@ run
+Restart=always
+RestartSec=30
+Nice=10
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+# Hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+# Binary lives here so self-update can replace it (see `overwatchd update`).
+StateDirectory=overwatchd
+# /etc/overwatch: pairing writes the token and hub_url there.
+ReadWritePaths=/var/lib/overwatchd -/etc/overwatch
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+MemoryMax=64M
+# The docker/podman socket needs group access; uncomment on hosts running containers.
+#SupplementaryGroups=docker
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+PageSize/Media Size: 100x150mm 100x150mm.Borderless 4x12 4x12.Borderless 4x5 4x5.Borderless 4x6 4x6.Borderless 5x7 5x7.Borderless 5x8 5x8.Borderless 8x10 8x10.Borderless *A4 A4.Borderless A5 A5.Borderless A6 A6.Borderless B5 B5.Borderless Env10 EnvA2 EnvC5 EnvC6 EnvChou3 EnvChou4 EnvDL EnvMonarch EnvPersonal Executive FanFoldGermanLegal ISOB5 Legal Letter Letter.Borderless Postcard Postcard.Borderless Statement Custom.WIDTHxHEIGHT
+InputSlot/Media Source: *Main Photo Auto
+MediaType/Media Type: *Stationery PhotographicGlossy Com.hp.specialtyGlossy Com.hp.specialtyMatte StationeryLightweight
+cupsPrintQuality/cupsPrintQuality: Draft *Normal High
+ColorModel/Output Mode: *RGB Gray Gray16 DeviceGray DeviceRGB AdobeRGB
+Duplex/Duplex: *None DuplexNoTumble DuplexTumble
+OutputBin/OutputBin: *FaceUp

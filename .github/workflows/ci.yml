@@ -1,0 +1,38 @@
+# CI for the public GitHub mirror. Forgejo ignores .github/ because .forgejo/ exists.
+# Plain pull_request (no secrets) because the mirror is public.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-and-hub:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      - run: pnpm --filter @overwatch/protocol export-schema && test -z "$(git status --porcelain -- packages/protocol/schema)"
+      - run: pnpm build
+
+  daemon:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: daemon
+    steps:
+      - uses: actions/checkout@v4
+      # rustup on the runner installs the toolchain pinned in daemon/rust-toolchain.toml.
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

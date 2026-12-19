@@ -1,0 +1,38 @@
+{
+  "name": "@overwatch/hub",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "OVERWATCH_DEV_AUTH=1 OVERWATCH_MDNS=false DATABASE_PATH=./.data/dev.sqlite PUBLIC_URL=http://localhost:8787 tsx watch src/main.ts",
+    "fake-daemon": "tsx scripts/fake-daemon.ts",
+    "build": "tsx scripts/build.ts",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --maxWorkers=2",
+    "db:generate": "drizzle-kit generate",
+    "dev:seed": "tsx scripts/fake-daemon.ts"
+  },
+  "dependencies": {
+    "@fastify/static": "^11.0.0",
+    "@overwatch/protocol": "workspace:*",
+    "better-auth": "^1.7.30",
+    "better-sqlite3": "^13.2.0",
+    "bonjour-service": "^1.4.4",
+    "drizzle-orm": "^0.45.4",
+    "fastify": "^5.12.9",
+    "fastify-type-provider-zod": "^7.0.0",
+    "undici": "^8.14.1",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "drizzle-kit": "^0.31.11",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

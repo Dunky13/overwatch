@@ -1,0 +1,48 @@
+# Generic web workload: Deployment + ClusterIP Service.
+# Placeholders ({{name}} etc.) are validated by the action input schema before substitution.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{name}}
+  namespace: {{namespace}}
+  labels:
+    app.kubernetes.io/name: {{name}}
+    app.kubernetes.io/managed-by: overwatch
+spec:
+  replicas: {{replicas}}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{name}}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{name}}
+    spec:
+      nodeSelector:
+        {{poolLabel}}: {{pool}}
+      containers:
+        - name: {{name}}
+          image: {{image}}
+          ports:
+            - containerPort: {{port}}
+          readinessProbe:
+            tcpSocket:
+              port: {{port}}
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{name}}
+  namespace: {{namespace}}
+  labels:
+    app.kubernetes.io/managed-by: overwatch
+spec:
+  selector:
+    app.kubernetes.io/name: {{name}}
+  ports:
+    - port: {{port}}
+      targetPort: {{port}}

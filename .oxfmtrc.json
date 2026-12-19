@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "ignorePatterns": [
+    ".pnpm-store/**",
+    "daemon/**",
+    "docs/**",
+    "**/drizzle/**",
+    "**/schema/**",
+    "pnpm-lock.yaml",
+    "**/*.yaml",
+    "**/*.md",
+    "packages/protocol/src/daemon.ts"
+  ]
+}
