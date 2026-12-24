@@ -3,6 +3,7 @@ mod collectors;
 mod config;
 mod discover;
 mod executor;
+mod guest_update;
 mod host;
 mod hub;
 mod install;
@@ -11,6 +12,7 @@ mod queue_order;
 mod skill_settings;
 mod update;
 mod util;
+mod wake;
 
 use collectors::Raw;
 use collectors::{system::Sys, to_section, Collector, Ctx};
@@ -102,7 +104,7 @@ fn sample(c: &dyn Collector, cfg: &Config, sys: &mut Sys) -> Option<Raw> {
 /// One full report on stdout. Needs neither hub nor token.
 fn once(cfg: &Config) -> Result<(), String> {
     let cs = enabled(cfg)?;
-    let host = host::HostInfo::gather(&cfg.roles, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
+    let host = host::HostInfo::gather(cfg, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
     let mut sys = Sys::new();
     std::thread::sleep(Duration::from_millis(300)); // sysinfo needs two samples for CPU %
     let mut sections = Sections::new();
@@ -140,7 +142,7 @@ fn pair(mut cfg: Config) -> Result<(), String> {
         return Ok(());
     }
     let cs = enabled(&cfg)?;
-    let host = host::HostInfo::gather(&cfg.roles, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
+    let host = host::HostInfo::gather(&cfg, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
     let (url, _) = onboarding::ensure_credentials(&mut cfg, &host, true)?;
     println!("paired with {url}; token written to {}\nstart or restart the service to begin reporting", cfg.token_path().display());
     Ok(())
@@ -160,9 +162,14 @@ fn manual_update(cfg: &Config) -> Result<(), String> {
 const UPDATE_EVERY: Duration = Duration::from_secs(6 * 3600);
 const UPDATE_FLAG_COOLDOWN: Duration = Duration::from_secs(600);
 
+/// `asked`: a new "Update now". It skips the wait once; the hub repeats it for an hour, and a failing download must not.
+fn update_due(available: bool, asked: bool, first: bool, since: Duration) -> bool {
+    available && (first || asked || since >= UPDATE_FLAG_COOLDOWN) || since >= UPDATE_EVERY
+}
+
 fn run(mut cfg: Config) -> Result<(), String> {
     let cs = enabled(&cfg)?;
-    let host = host::HostInfo::gather(&cfg.roles, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
+    let host = host::HostInfo::gather(&cfg, names(&cs), cfg.interval("system", 15).map(|d| d.as_secs()));
     // Unpaired daemons locate the hub and pair first; nothing is reported before that completes.
     if cfg.insecure_http {
         eprintln!("overwatchd: WARNING insecure_http is set: the hub connection is not encrypted (dev only)");
@@ -171,15 +178,19 @@ fn run(mut cfg: Config) -> Result<(), String> {
     let hub = make_hub(&cfg, url, &token)?;
     let mut sys = Sys::new();
 
-    if cfg.executor.enabled {
-        let (h, dir) = (hub.clone(), util::expand(&cfg.executor.scripts_dir));
-        if !dir.is_dir() {
-            return Err(format!("executor.scripts_dir {} is not a directory", dir.display()));
-        }
+    let allowed = executor::Allowed {
+        scripts_dir: cfg.executor.enabled.then(|| util::expand(&cfg.executor.scripts_dir)),
+        os_update: collectors::os_updates::allowed(&cfg),
+    };
+    if let Some(dir) = allowed.scripts_dir.as_ref().filter(|d| !d.is_dir()) {
+        return Err(format!("executor.scripts_dir {} is not a directory", dir.display()));
+    }
+    if allowed.scripts_dir.is_some() || allowed.os_update {
+        let h = hub.clone();
         std::thread::Builder::new()
             .name("executor".into())
             .stack_size(512 * 1024)
-            .spawn(move || executor::run_loop(h, dir))
+            .spawn(move || executor::run_loop(h, allowed))
             .map_err(|e| e.to_string())?;
     }
     let auto_update = cfg.update.auto && update::enabled();
@@ -193,6 +204,8 @@ fn run(mut cfg: Config) -> Result<(), String> {
     let mut pending = Sections::new();
     let (mut failures, mut retry_at) = (0u32, start);
     let (mut update_flag, mut last_update_check) = (false, start);
+    // The owner's request, and whether it had its fast attempt.
+    let (mut update_now, mut now_tried) = (false, false);
     let mut first_update_check = true;
     loop {
         let now = Instant::now();
@@ -214,6 +227,8 @@ fn run(mut cfg: Config) -> Result<(), String> {
                     pending.clear();
                     failures = 0;
                     update_flag = reply.update_available;
+                    update_now = reply.update_now;
+                    now_tried &= update_now;
                     if let Some(job) = reply.job {
                         // Report the new state right away instead of on the collector's schedule.
                         if let Some(section) = apply_job(&hub, &job) {
@@ -231,11 +246,14 @@ fn run(mut cfg: Config) -> Result<(), String> {
                 }
             }
         }
-        let since = last_update_check.elapsed();
-        if auto_update && ((update_flag && since >= UPDATE_FLAG_COOLDOWN) || since >= UPDATE_EVERY || first_update_check && update_flag) {
+        if auto_update
+            && !executor::busy()
+            && update_due(update_flag, update_now && !now_tried, first_update_check, last_update_check.elapsed())
+        {
             first_update_check = false;
             last_update_check = Instant::now();
             update_flag = false;
+            now_tried = update_now;
             match update::check_and_apply(&hub) {
                 Ok(update::Outcome::Applied(v)) => {
                     eprintln!("overwatchd: updated to {v}, exiting for restart");
@@ -267,7 +285,7 @@ struct JobOutcome {
     log: String,
 }
 
-/// Runs a skill-settings or queue-order job; None for an unknown kind. A malformed job is a failed outcome
+/// Runs a skill-settings, queue-order or wake job; None for an unknown kind. A malformed job is a failed outcome
 /// (not silence), so the hub does not wait out its timeout.
 fn run_job(job: &serde_json::Value) -> Option<JobOutcome> {
     let id = job.get("id").and_then(serde_json::Value::as_str).filter(|i| executor::valid_id(i)).map(String::from);
@@ -281,6 +299,8 @@ fn run_job(job: &serde_json::Value) -> Option<JobOutcome> {
             Ok(j) => ("agentQueue", queue_order::apply(&j)),
             Err(e) => ("agentQueue", Err(format!("rejected malformed queue-order job: {e}"))),
         }
+    } else if let Some(parsed) = wake::parse(job) {
+        ("system", parsed.and_then(|w| wake::send(&w)))
     } else {
         return None;
     };
@@ -317,6 +337,16 @@ fn backoff(failures: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_now_skips_most_of_the_wait() {
+        let s = Duration::from_secs;
+        assert!(update_due(true, false, true, s(0)), "the first check after a start does not wait");
+        assert!(!update_due(true, false, false, s(120)));
+        assert!(update_due(true, true, false, s(15)));
+        assert!(!update_due(false, false, true, s(120)));
+        assert!(update_due(false, false, false, UPDATE_EVERY));
+    }
 
     #[test]
     fn backoff_caps_at_five_minutes() {

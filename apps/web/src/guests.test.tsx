@@ -34,7 +34,7 @@ describe("guests and network devices", () => {
         </ul>
       </MemoryRouter>,
     );
-    expect(screen.getByText("2 Proxmox guests")).toBeInTheDocument();
+    expect(screen.getByText("2 containers and VMs")).toBeInTheDocument();
     expect(screen.getByText("· 1 running")).toBeInTheDocument();
     expect(screen.getByText("LXC 620")).toBeInTheDocument();
     expect(screen.getByLabelText("authentik CPU")).toBeInTheDocument();

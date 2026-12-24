@@ -4,61 +4,147 @@ import type { z } from "zod";
 import { repoPath, type AgentConfigView, type HostDetail, type HostSummary } from "@overwatch/protocol";
 import { HostMark, HostName, identity } from "../identity.tsx";
 import { Icon } from "../icons.tsx";
-import { Kpi, KpiRow, Ring, SegMeter } from "../kpi.tsx";
-import { MetricChart } from "../metricChart.tsx";
+import { Kpi, KpiRow, Ring } from "../kpi.tsx";
+import { MetricChart, UNIT_FORMAT } from "../metricChart.tsx";
+import { seriesUnit } from "../series.ts";
 import { bytes, percent, piThrottleFlags, ratioPercent, relTime, uptime } from "../format.ts";
-import { useHost, useHosts, usePatchHost, useUpdateHost } from "../queries.ts";
+import { useHomelab, useHost, useHosts, usePatchHost, useUpdateHost } from "../queries.ts";
 import { useProxmoxData } from "../integrations.ts";
+import { Findings } from "./HomelabSecurity.tsx";
 import { DiscoveredStrip, NotMonitored, ROLES, RoleChips } from "../onboarding.tsx";
 import { errorMessage } from "../api.ts";
 import { useToast } from "../toast.tsx";
 import { Async, Badge, Empty, JsonTree, Meter, PageHeader, Section, Sparkline, Time } from "../ui.tsx";
 import { HOUR, RANGES, useHostSeries } from "../useSeries.ts";
 
-export const HostStatus = ({ h }: { h: Pick<HostSummary, "online" | "lastSeenAt"> }) =>
-  h.online ? <Badge tone="ok">Online</Badge> : <Badge tone="bad">Silent since {relTime(h.lastSeenAt)}</Badge>;
+/** One word for a machine, and its row style. "Not responding" is trouble; "Off" was done on purpose. */
+export const hostState = (h: Pick<HostSummary, "online" | "asleep">): [word: string, style: string] =>
+  h.online ? ["On", "ok"] : h.asleep ? ["Off", "not-configured"] : ["Not responding", "error"];
 
-export function DaemonVersion({ h }: { h: HostSummary }) {
+export const HostStatus = ({ h }: { h: Pick<HostSummary, "online" | "asleep" | "lastSeenAt"> }) =>
+  h.online ? (
+    <Badge tone="ok">On</Badge>
+  ) : h.asleep ? (
+    <Badge tone="muted">Off on purpose, since {relTime(h.lastSeenAt)}</Badge>
+  ) : (
+    <Badge tone="bad">Not responding since {relTime(h.lastSeenAt)}</Badge>
+  );
+
+const kindOf = (h: HostSummary) =>
+  h.info?.os === "macos" ? "Mac" : h.roles.includes("pve") ? "Proxmox server" : (h.info?.model ?? h.roles.join(", "));
+
+// Updates switched off in daemon.toml: asking does nothing.
+const updatesOff = (h: HostSummary) => h.info?.autoUpdate === false;
+
+/** Asks each machine that is on to update its daemon now. A machine that is off updates by itself when it is back. */
+function UpdateNow({ hosts, children }: { hosts: HostSummary[]; children: string }) {
   const update = useUpdateHost();
   const toast = useToast();
-  const version = h.daemonVersion;
+  const todo = hosts.filter((h) => h.outdated && h.online && !h.updateRequested && !updatesOff(h));
+  const [first] = todo;
+  if (!first) return null;
+  const who = todo.length === 1 ? first.name : `${todo.length} machines`;
+  const run = async () => {
+    const version = first.latestDaemonVersion ? ` to v${first.latestDaemonVersion}` : "";
+    if (
+      !window.confirm(
+        `Update overwatchd on ${who}${version}?\n\nThe daemon downloads the signed release, then restarts itself. That can take up to 10 minutes.`,
+      )
+    )
+      return;
+    const done = await Promise.allSettled(todo.map((h) => update.mutateAsync(h.id)));
+    const failed = todo.filter((_, i) => done[i]?.status === "rejected").map((h) => h.name);
+    if (failed.length > 0) toast(`Could not ask ${failed.join(", ")} to update. Try again.`, "bad");
+    else toast(`Update requested for ${who}.`);
+  };
+  return (
+    <button
+      type="button"
+      className="btn"
+      disabled={update.isPending}
+      aria-label={`${children}: overwatchd on ${who}`}
+      onClick={() => void run()}
+    >
+      {update.isPending ? "Requesting…" : children}
+    </button>
+  );
+}
+
+export function DaemonVersion({ h }: { h: HostSummary }) {
   return (
     <>
-      <span className="mono small">{version ? `v${version}` : "unknown"}</span>
+      <span className="mono small">{h.daemonVersion ? `v${h.daemonVersion}` : "unknown"}</span>
       {h.updateRequested ? <Badge tone="info">Update requested</Badge> : null}
       {h.outdated ? (
         <Badge tone="warn">Outdated{h.latestDaemonVersion ? `, latest v${h.latestDaemonVersion}` : ""}</Badge>
       ) : null}
-      {h.outdated && !h.updateRequested ? (
-        <button
-          type="button"
-          className="btn"
-          disabled={update.isPending}
-          aria-label={`Update overwatchd on ${h.name}`}
-          onClick={() => {
-            if (
-              !window.confirm(
-                `Update overwatchd on ${h.name}${h.latestDaemonVersion ? ` to v${h.latestDaemonVersion}` : ""}?\n\nThe daemon downloads the signed release on its next report, then restarts itself.`,
-              )
-            )
-              return;
-            update.mutate(h.id, {
-              onSuccess: () => toast(`Update requested for ${h.name}. It applies on the next report.`),
-              onError: (e) => toast(`Update failed: ${e.message}`, "bad"),
-            });
-          }}
-        >
-          {update.isPending ? "Requesting…" : "Update now"}
-        </button>
+      {h.outdated && updatesOff(h) ? <span className="muted small">Updates are off in its daemon.toml</span> : null}
+      {h.outdated && !h.online && !updatesOff(h) ? (
+        <span className="muted small">Updates when it is back on</span>
       ) : null}
+      <UpdateNow hosts={[h]}>Update now</UpdateNow>
     </>
+  );
+}
+
+/** Where a notice asks for a newer daemon: the button that gets it, or why there is none yet. */
+export function OldDaemon({ id }: { id: string }) {
+  const h = useHosts().data?.hosts.find((x) => x.id === id);
+  if (!h) return <Link to={`/hosts/${id}`}>Open the machine</Link>;
+  if (h.updateRequested) return <Badge tone="info">Update requested</Badge>;
+  if (h.outdated)
+    return updatesOff(h) ? (
+      <span className="small">Updates are off in its daemon.toml: run overwatchd update there.</span>
+    ) : h.online ? (
+      <UpdateNow hosts={[h]}>Update the daemon</UpdateNow>
+    ) : (
+      <span className="small">Updates when it is back on</span>
+    );
+  return <span className="small">That version is not released yet. The machine installs it by itself when it is.</span>;
+}
+
+/** Every machine with an old daemon, and one button for all of them. */
+export function OldDaemons({ hosts }: { hosts: HostSummary[] }) {
+  const old = hosts.filter((h) => h.outdated);
+  const [first] = old;
+  if (!first) return null;
+  const byHand = old.filter(updatesOff).map((h) => h.name);
+  const off = old.filter((h) => !h.online && !updatesOff(h)).map((h) => h.name);
+  const asked = old.filter((h) => h.updateRequested).length;
+  return (
+    <div className="banner banner-warn banner-act" role="note">
+      <span>
+        <strong>
+          {old.length === 1 ? `${first.name} runs` : `${old.length} machines run`} an old Overwatch daemon.
+        </strong>{" "}
+        {first.latestDaemonVersion ? `The latest is v${first.latestDaemonVersion}. ` : ""}
+        {asked > 0 ? `Update requested${old.length > 1 ? ` on ${asked}` : ""}. ` : ""}
+        {off.length + byHand.length < old.length
+          ? `${old.length === 1 ? "It updates" : "Machines that are on update"} by ${old.length === 1 ? "itself" : "themselves"} within 10 minutes. `
+          : ""}
+        {off.length > 0 ? `${off.join(", ")} will update when back on. ` : ""}
+        {byHand.length > 0 ? `Updates are off on ${byHand.join(", ")}: run overwatchd update there.` : ""}
+      </span>
+      <UpdateNow hosts={old}>{old.length === 1 ? "Update now" : "Update all now"}</UpdateNow>
+    </div>
+  );
+}
+
+// What the machine's own security checks found.
+function HostNotices({ id }: { id: string }) {
+  const found = useHomelab().data?.findings.filter((f) => f.host?.id === id && !f.acknowledged) ?? [];
+  if (found.length === 0) return null;
+  return (
+    <Section title={`Security notices (${found.length})`}>
+      <Findings list={found} by="check" />
+    </Section>
   );
 }
 
 type PveGuest = NonNullable<ReturnType<typeof useProxmoxData>["data"]>["guests"][number];
 const short = (s: string) => s.trim().toLowerCase().split(".")[0] ?? "";
 
-// Proxmox guests, folded under the node they run on. They are monitored through the Proxmox integration.
+// Containers and VMs, folded under the node they run on. They are monitored through the Proxmox integration.
 export function GuestRows({ guests }: { guests: PveGuest[] }) {
   if (guests.length === 0) return null;
   const running = guests.filter((g) => g.status === "running").length;
@@ -66,7 +152,7 @@ export function GuestRows({ guests }: { guests: PveGuest[] }) {
     <li className="row-guests">
       <details>
         <summary className="small">
-          {guests.length} Proxmox {guests.length === 1 ? "guest" : "guests"}
+          {guests.length} {guests.length === 1 ? "container or VM" : "containers and VMs"}
           <span className="muted">{`· ${running} running`}</span>
         </summary>
         <ul className="rows">
@@ -74,7 +160,7 @@ export function GuestRows({ guests }: { guests: PveGuest[] }) {
             const up = g.status === "running";
             return (
               <li key={g.vmid} className="row">
-                <Link to="/homelab" className="row-link">
+                <Link to={`/homelab/guests/${g.vmid}`} className="row-link">
                   <span className="row-main">
                     <strong>{g.name}</strong>
                     <span className="muted small">
@@ -107,27 +193,79 @@ export function GuestRows({ guests }: { guests: PveGuest[] }) {
   );
 }
 
+const HISTORY = [
+  { id: "host.cpu", label: "CPU" },
+  { id: "host.mem", label: "Memory" },
+  { id: "host.net.rx", label: "Network in" },
+] as const;
+
+function History({ hosts }: { hosts: { id: string; name: string }[] }) {
+  const [series, setSeries] = useState<(typeof HISTORY)[number]["id"]>("host.cpu");
+  const lines = useHostSeries(series, hosts, HOUR);
+  const format = UNIT_FORMAT[seriesUnit(series)];
+  return (
+    <Section
+      title="Last hour"
+      aside={
+        <div className="seg" role="group" aria-label="What to show">
+          {HISTORY.map((m) => (
+            <button key={m.id} type="button" aria-pressed={series === m.id} onClick={() => setSeries(m.id)}>
+              {m.label}
+            </button>
+          ))}
+        </div>
+      }
+    >
+      <ul className="multiples">
+        {hosts.map((h, i) => {
+          const points = lines[i]?.points ?? [];
+          const last = points.at(-1);
+          return (
+            <li key={h.id}>
+              <Link to={`/hosts/${h.id}`} className="multiple">
+                <span className="multiple-head">
+                  <HostName name={h.name} />
+                  <b className="mono">{last ? format(last.v) : "n/a"}</b>
+                </span>
+                <Sparkline
+                  points={points}
+                  label={`${h.name}, last hour`}
+                  floor={0}
+                  {...(series === "host.net.rx" ? {} : { ceil: 100 })}
+                  color={identity(h.name).color}
+                />
+              </Link>
+            </li>
+          );
+        })}
+      </ul>
+    </Section>
+  );
+}
+
+/** "4 on, 1 not responding, 7 switched off on purpose" */
+export function machineSummary(list: Pick<HostSummary, "online" | "asleep">[]): string {
+  const on = list.filter((h) => h.online).length;
+  const off = list.filter((h) => h.asleep).length;
+  const lost = list.length - on - off;
+  return [`${on} on`, lost ? `${lost} not responding` : null, off ? `${off} switched off on purpose` : null]
+    .filter((x) => x !== null)
+    .join(", ");
+}
+
 export function HostsPage() {
   const q = useHosts();
   const pve = useProxmoxData();
-  const hosts = useMemo(() => (q.data?.hosts ?? []).map((h) => ({ id: h.id, name: h.name })), [q.data]);
-  const cpu = useHostSeries("host.cpu", hosts, HOUR);
+  const hosts = useMemo(
+    () => (q.data?.hosts ?? []).filter((h) => !h.asleep).map((h) => ({ id: h.id, name: h.name })),
+    [q.data],
+  );
   return (
     <>
-      <PageHeader title="Hosts" />
+      <PageHeader title="Machines" {...(q.data ? { lede: machineSummary(q.data.hosts) } : {})} />
       <DiscoveredStrip />
       <Async q={q} label="Loading hosts">
         {({ hosts: list }) => {
-          const online = list.filter((h) => h.online);
-          const avg = (f: (h: HostSummary) => number | null) => {
-            const v = online.map(f).filter((x): x is number => x !== null);
-            return v.length ? v.reduce((a, c) => a + c, 0) / v.length : null;
-          };
-          const cpuAvg = avg((h) => h.cpuPercent);
-          const memAvg = avg((h) =>
-            h.memUsedBytes !== null && h.memTotalBytes ? ratioPercent(h.memUsedBytes, h.memTotalBytes) : null,
-          );
-          const throttled = list.filter((h) => h.piThrottled).length;
           const guests = (pve.data?.guests ?? []).filter((g) => !g.template);
           // Each Proxmox node belongs to the first host whose name or hostname matches it.
           const nodeHost = new Map<string, string>();
@@ -135,74 +273,19 @@ export function HostsPage() {
             for (const n of [short(h.name), short(h.info?.hostname ?? "")])
               if (n && !nodeHost.has(n)) nodeHost.set(n, h.id);
           const guestsOf = (hostId: string) => guests.filter((g) => nodeHost.get(short(g.node)) === hostId);
+          const asleep = list.filter((h) => h.asleep);
+          // Trouble first.
+          const awake = list.filter((h) => !h.asleep).toSorted((a, b) => Number(a.online) - Number(b.online));
           const orphanNodes = [...new Set(guests.map((g) => g.node))].filter((n) => !nodeHost.has(short(n)));
           return list.length === 0 ? (
-            <Empty title="No hosts enrolled yet">
+            <Empty title="No machines yet">
               Add one under <Link to="/settings">Settings</Link>.
             </Empty>
           ) : (
             <>
-              <KpiRow label="Host summary">
-                <Kpi
-                  icon="host"
-                  label="Online"
-                  value={online.length}
-                  unit={`/ ${list.length}`}
-                  glyph={
-                    <SegMeter
-                      lit={online.length}
-                      total={list.length}
-                      label={`${online.length} of ${list.length} hosts online`}
-                      tone={online.length < list.length ? "warn" : "ok"}
-                    />
-                  }
-                />
-                <Kpi
-                  icon="gauge"
-                  label="Avg CPU"
-                  value={cpuAvg === null ? "—" : percent(cpuAvg)}
-                  glyph={<Ring fraction={(cpuAvg ?? 0) / 100} label="Average CPU" />}
-                />
-                <Kpi
-                  icon="chip"
-                  label="Avg memory"
-                  value={memAvg === null ? "—" : percent(memAvg)}
-                  glyph={<Ring fraction={(memAvg ?? 0) / 100} label="Average memory" />}
-                />
-                <Kpi
-                  icon="alert"
-                  label="Throttled"
-                  value={throttled}
-                  caption="Raspberry Pi power or heat"
-                  tone={throttled ? "warn" : undefined}
-                />
-              </KpiRow>
-              <section className="hero" aria-labelledby="mult-t">
-                <div className="hero-head">
-                  <h2 id="mult-t">CPU, last hour</h2>
-                </div>
-                <ul className="multiples">
-                  {list.map((h, i) => (
-                    <li key={h.id}>
-                      <Link to={`/hosts/${h.id}`} className="multiple">
-                        <span className="multiple-head">
-                          <HostName name={h.name} />
-                          <b className="mono">{h.cpuPercent === null ? "n/a" : percent(h.cpuPercent)}</b>
-                        </span>
-                        <Sparkline
-                          points={cpu[i]?.points ?? []}
-                          label={`${h.name} CPU over the last hour`}
-                          floor={0}
-                          ceil={100}
-                          color={identity(h.name).color}
-                        />
-                      </Link>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+              <OldDaemons hosts={list} />
               <Section
-                title="All hosts"
+                title="Right now"
                 aside={
                   <span className="muted small">
                     <span className="peak-key" aria-hidden="true" /> 24 h peak
@@ -210,16 +293,16 @@ export function HostsPage() {
                 }
               >
                 <ul className={list.some((h) => h.gpuPercent !== null) ? "rows has-gpu" : "rows"}>
-                  {list.flatMap((h) => [
+                  {awake.flatMap((h) => [
                     <li key={h.id} className="row">
                       <Link to={`/hosts/${h.id}`} className="row-link">
                         <span className="row-main">
                           <HostName name={h.name} />
-                          <span className="muted small">{h.info?.model ?? h.roles.join(", ")}</span>
+                          <span className="muted small">{kindOf(h)}</span>
                         </span>
-                        <span className={`row-status st-${h.online ? "ok" : "error"}`}>
+                        <span className={`row-status st-${hostState(h)[1]}`}>
                           <i aria-hidden="true" />
-                          {h.online ? "Online" : "Silent"}
+                          {hostState(h)[0]}
                         </span>
                         <span className="row-bars">
                           {h.cpuPercent === null ? (
@@ -244,10 +327,12 @@ export function HostsPage() {
                         </span>
                         <Icon name="chevron" size={12} />
                       </Link>
-                      <span className="row-extra">
-                        <DaemonVersion h={h} />
-                        {h.piThrottled ? <Badge tone="warn">Throttled</Badge> : null}
-                      </span>
+                      {h.outdated || h.updateRequested || h.piThrottled ? (
+                        <span className="row-extra">
+                          {h.outdated || h.updateRequested ? <DaemonVersion h={h} /> : null}
+                          {h.piThrottled ? <Badge tone="warn">Slowed down by power or heat</Badge> : null}
+                        </span>
+                      ) : null}
                     </li>,
                     <GuestRows key={`${h.id}-guests`} guests={guestsOf(h.id)} />,
                   ])}
@@ -262,6 +347,44 @@ export function HostsPage() {
                   ])}
                 </ul>
               </Section>
+              {asleep.length > 0 ? (
+                <details className="drill">
+                  <summary>
+                    {asleep.length}{" "}
+                    {asleep.every((h) => h.roles.includes("pi"))
+                      ? asleep.length === 1
+                        ? "Raspberry Pi"
+                        : "Raspberry Pis"
+                      : "machines"}{" "}
+                    switched off on purpose
+                  </summary>
+                  <p className="muted small">
+                    The cluster took them out of service before they went off. If the Pi scale-down did that, they come
+                    back by themselves when there is work.
+                  </p>
+                  <ul className="rows">
+                    {asleep.map((h) => (
+                      <li key={h.id} className="row">
+                        <Link to={`/hosts/${h.id}`} className="row-link">
+                          <span className="row-main">
+                            <HostName name={h.name} />
+                            <span className="muted small">{kindOf(h)}</span>
+                          </span>
+                          <span className={`row-status st-${hostState(h)[1]}`}>
+                            <i aria-hidden="true" />
+                            {hostState(h)[0]}
+                          </span>
+                          <span className="row-age muted small">
+                            <Time iso={h.lastSeenAt} />
+                          </span>
+                          <Icon name="chevron" size={12} />
+                        </Link>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+              <History hosts={hosts} />
               <Section title="Not monitored" aside={<span className="muted small">Seen elsewhere, no daemon yet</span>}>
                 <NotMonitored />
               </Section>
@@ -273,7 +396,7 @@ export function HostsPage() {
   );
 }
 
-function MeterCell({
+export function MeterCell({
   name,
   value,
   label,
@@ -450,9 +573,11 @@ export function HostDetailPage() {
             <p className="crumbs">
               <Link to="/hosts">All hosts</Link>
               <span className="host-ident">
-                <HostMark name={h.name} size={16} /> {h.info?.model ?? h.roles.join(", ")}
+                <HostMark name={h.name} size={16} /> {kindOf(h)}
               </span>
             </p>
+            <OldDaemons hosts={[h]} />
+            <HostNotices id={h.id} />
             <KpiRow label="Host summary">
               <Kpi
                 icon="gauge"

@@ -16,6 +16,8 @@ export type World = {
   pveDown?: boolean;
   // Successive HTTP statuses the new hostname answers with (then 200).
   siteStatuses?: number[];
+  // The backup job's member list, read each time it is asked for.
+  backupMembers?: () => string | undefined;
 };
 
 export function world(w: World = {}) {
@@ -41,10 +43,13 @@ export function world(w: World = {}) {
             ],
           },
         };
-      if (path === `${PVE}/cluster/backup/backup-1`) return { body: { data: { vmid: "601,602" } } };
+      if (path === `${PVE}/cluster/backup/backup-1`)
+        return { body: { data: { vmid: w.backupMembers ? w.backupMembers() : "601,602" } } };
+      if (path === `${PVE}/cluster/backup/backup-1/included_volumes`)
+        return { body: { data: { children: [{ id: 601 }, { id: 602 }] } } };
       if (path === `${OPN}/kea/dhcpv4/search_reservation`) return { body: { rows: w.reservations ?? [] } };
       if (path === `${OPN}/kea/dhcpv4/search_subnet`)
-        return { body: { rows: [{ uuid: "subnet-uuid", subnet: "10.100.80.0/24" }] } };
+        return { body: { rows: [{ uuid: "subnet-uuid", subnet: "10.100.6.0/24" }] } };
       if (path === `${OPN}/unbound/settings/search_host_override`) return { body: { rows: w.overrides ?? [] } };
       if (path === `${OPN}/caddy/reverse_proxy/search_reverse_proxy`)
         return { body: { rows: [{ uuid: "rev-1", FromDomain: "*.example.net" }] } };

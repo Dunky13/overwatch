@@ -2,7 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { onTestFinished } from "vitest";
 import { MemoryRouter } from "react-router";
 import type { AttentionItem } from "@overwatch/protocol";
-import { AttentionList, FixWithAgent, rankAttention } from "./pages/Overview.tsx";
+import { AttentionList, FixWithAgent, headline, rankAttention, together } from "./pages/Overview.tsx";
 
 const item = (id: string, severity: AttentionItem["severity"], title: string): AttentionItem => ({
   id,
@@ -32,23 +32,56 @@ describe("attention list", () => {
     const rows = within(screen.getByRole("list", { name: /most urgent first/i })).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
     expect(within(rows[0]!).getByText("Critical")).toBeInTheDocument();
-    expect(within(rows[0]!).getByText("Host")).toBeInTheDocument();
+    expect(within(rows[0]!).getByText("Host:")).toBeInTheDocument();
     expect(within(rows[0]!).getByRole("link", { name: /Crit one/ })).toHaveAttribute("href", "/hosts/b");
   });
-  it("shows the eight most urgent and expands to the rest", () => {
-    const many = Array.from({ length: 11 }, (_, i) => item(`i${i}`, i === 10 ? "critical" : "info", `Item ${i}`));
+  it("shows the five most urgent and expands to the rest", () => {
+    const many = Array.from({ length: 11 }, (_, i) =>
+      item(`i${i}`, i === 10 ? "critical" : i > 8 ? "info" : "warn", `Item ${i}`),
+    );
     render(
       <MemoryRouter>
         <AttentionList items={many} />
       </MemoryRouter>,
     );
     const list = () => within(screen.getByRole("list", { name: /most urgent first/i })).getAllByRole("listitem");
-    expect(list()).toHaveLength(8);
+    expect(list()).toHaveLength(5);
     expect(within(list()[0]!).getByText("Item 10")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show 5 more and 1 note" }));
     expect(list()).toHaveLength(11);
     fireEvent.click(screen.getByRole("button", { name: "Show fewer" }));
-    expect(list()).toHaveLength(8);
+    expect(list()).toHaveLength(5);
+  });
+  it("sums everything up in one sentence", () => {
+    expect(headline(items)).toBe("1 urgent problem, 2 more to look at");
+    expect(headline(items.filter((i) => i.severity === "warn"))).toBe("2 things to look at, nothing urgent");
+    expect(headline(items.filter((i) => i.severity === "info"))).toBe("All good, with a few notes");
+    expect(headline([])).toBe("All good");
+  });
+  it("shows the loose ends in code as one row per kind", () => {
+    const of = (id: string, kind: string, title: string): AttentionItem => ({ ...item(id, "warn", title), kind });
+    const rows = together([
+      of("a", "uncommitted", "app: uncommitted changes older than 3 days"),
+      of("d", "disk-full", "nas: / is 90% full"),
+      of("b", "uncommitted", "app (copy x-1f2e): uncommitted changes older than 3 days"),
+      of("c", "uncommitted", "site: uncommitted changes older than 3 days"),
+      of("j", "agent-job-failed", "Agent job failed: build: web"),
+    ]);
+    expect(rows.map((r) => r.title)).toEqual([
+      "2 projects have uncommitted work older than 3 days",
+      "nas: / is 90% full",
+      "Agent job failed: build: web",
+    ]);
+    expect(rows[0]).toMatchObject({ detail: "app, site", source: { href: "/projects?filter=dirty" } });
+  });
+  it("names the machines behind one row about several of them", () => {
+    const silent = (n: string): AttentionItem => ({
+      ...item(n, "warn", `${n} stopped reporting`),
+      kind: "host-silent",
+    });
+    expect(together([silent("vega"), silent("lyra")])).toMatchObject([
+      { title: "2 machines stopped reporting", detail: "vega, lyra", source: { href: "/hosts" } },
+    ]);
   });
   it("shows a calm empty state", () => {
     render(
@@ -90,6 +123,24 @@ describe("fix with agent", () => {
     expect(command()).toMatch(/^claude -- '.*a title.*b title/s);
     expect(command()).not.toContain("pair");
     expect(screen.getByText(/into bash or zsh on mbp\.$/)).toBeInTheDocument();
+  });
+
+  it("starts with nothing picked when the list is long", () => {
+    render(<FixWithAgent items={Array.from({ length: 11 }, (_, i) => proj(`p${i}`, `/code/p${i}`))} />);
+    expect(screen.getByText("Pick at least one item.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pick all" }));
+    expect(command()).toContain("p10 title");
+  });
+
+  it("does not change the picks when live updates make the list long or short", () => {
+    const of = (n: number) => Array.from({ length: n }, (_, i) => proj(`p${i}`, `/code/p${i}`));
+    const short = render(<FixWithAgent items={of(10)} />);
+    short.rerender(<FixWithAgent items={of(11)} />);
+    expect(command()).toContain("p0 title");
+    short.unmount();
+    const long = render(<FixWithAgent items={of(11)} />);
+    long.rerender(<FixWithAgent items={of(10)} />);
+    expect(screen.getByText("Pick at least one item.")).toBeInTheDocument();
   });
 
   it("narrows to one item, starts in its folder, and keeps new arrivals unpicked", () => {

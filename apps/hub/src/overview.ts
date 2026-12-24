@@ -1,18 +1,22 @@
+import type { Lane } from "./env.ts";
+import { homelabHealth } from "./homelab.ts";
 import { and, eq, gte, lte } from "drizzle-orm";
 import {
   agentStateBucket,
   IntegrationSnapshot,
   type IntegrationStatus,
   type Overview,
+  volumeKey,
   type ProjectFlag,
   type ProjectView,
   repoPath,
 } from "@overwatch/protocol";
 import { computeAttention, DAY_MS, unpackSnapshots } from "./attention.ts";
 import type { Db } from "./db/client.ts";
-import { metricSamples } from "./db/schema.ts";
+import { ignoredVolumes, metricSamples } from "./db/schema.ts";
 import type { ReleaseStore } from "./releases.ts";
 import { listPending } from "./pairing.ts";
+import { piUpdates } from "./piUpdates.ts";
 import { listHosts } from "./integrations/daemons/hosts.ts";
 import { readRow, readSnapshot, rowToStatus } from "./integrations/store.ts";
 import type { IntegrationRuntime } from "./integrations/types.ts";
@@ -82,10 +86,18 @@ export function buildOverview(
   runtimes: IntegrationRuntime[],
   now: Date,
   dryRun: boolean,
+  lanes: readonly Lane[],
   releases?: Pick<ReleaseStore, "latestFor">,
 ): Overview {
   const hosts = listHosts(db, now, releases);
   const snapshots = allSnapshots(db, runtimes);
+  const ignored = new Set(
+    db
+      .select({ key: ignoredVolumes.key })
+      .from(ignoredVolumes)
+      .all()
+      .map((r) => r.key),
+  );
   const statuses = integrationStatuses(db, runtimes);
   const attention = computeAttention({
     now,
@@ -93,6 +105,9 @@ export function buildOverview(
     statuses,
     hosts: hosts.map(({ summary, sections }) => ({ summary, sections })),
     guestsRunningYesterday: guestsRunningYesterday(db, now),
+    ignoredVolumes: ignored,
+    homelab: homelabHealth(db, unpackSnapshots(snapshots), hosts, lanes),
+    piUpdates: piUpdates(db, hosts),
     pairings: listPending(db, now).map((p) => ({ id: p.id, hostname: p.hostname, code: p.code })),
   });
   const projects = allProjects(db, now);
@@ -100,12 +115,24 @@ export function buildOverview(
   const forges = forgeData?.forges ?? [];
   const jobs = hosts.flatMap((h) => (h.sections.agentQueue?.ok ? h.sections.agentQueue.jobs : []));
   const guests = pve?.guests.filter((g) => !g.template) ?? [];
+  const disks = [
+    ...hosts.flatMap(({ summary: h }) =>
+      h.diskMaxPercent === null ? [] : [{ name: `${h.name}: ${h.diskMaxMount ?? "?"}`, percent: h.diskMaxPercent }],
+    ),
+    ...(pve?.storage ?? []).flatMap((d) =>
+      d.total > 0 && !ignored.has(volumeKey.pve(d.node, d.storage))
+        ? [{ name: `${d.storage} on ${d.node}`, percent: (d.used / d.total) * 100 }]
+        : [],
+    ),
+  ];
   return {
     generatedAt: now.toISOString(),
     attention,
     summary: {
       hostsTotal: hosts.length,
       hostsOnline: hosts.filter((h) => h.summary.online).length,
+      hostsAsleep: hosts.filter((h) => h.summary.asleep).length,
+      fullestDisk: disks.toSorted((a, b) => b.percent - a.percent)[0] ?? null,
       // Per repository: worktrees are checkouts of one project.
       projectsTotal: new Set(projects.map(repoKey)).size,
       projectsDirty: new Set(projects.filter((p) => p.flags.includes("dirty")).map(repoKey)).size,

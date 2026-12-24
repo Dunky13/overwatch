@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { z } from "zod";
 import type { ThreadList } from "@overwatch/protocol";
-import { relTime } from "../format.ts";
+import { relTime, plural } from "../format.ts";
 import { projectName } from "../threadStats.ts";
 import { Empty, Section } from "../ui.tsx";
 
@@ -27,7 +27,6 @@ const LEGEND = [
 const hour = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric" });
 const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 const day = (ms: number) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric" });
-const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
 
 /** Grid lines on local wall-clock boundaries: every third hour for a day, midnights for a week (DST-safe). */
 export function ticksFor(range: Range, from: number, now: number): number[] {

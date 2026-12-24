@@ -13,7 +13,7 @@ function read(): ThemeChoice {
 }
 
 // Dark canvas by default. body[data-theme] overrides prefers-color-scheme; "system" removes the attribute.
-export function useTheme(): [ThemeChoice, () => void] {
+export function useTheme(): [ThemeChoice, (choice: ThemeChoice) => void] {
   const [choice, setChoice] = useState<ThemeChoice>(read);
   useEffect(() => {
     if (choice === "system") delete document.body.dataset.theme;
@@ -24,6 +24,5 @@ export function useTheme(): [ThemeChoice, () => void] {
       // storage unavailable: the choice just lasts for this page view
     }
   }, [choice]);
-  const next = () => setChoice((c) => (c === "dark" ? "light" : c === "light" ? "system" : "dark"));
-  return [choice, next];
+  return [choice, setChoice];
 }

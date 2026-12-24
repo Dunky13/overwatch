@@ -13,6 +13,7 @@ const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
 const summary = (o: Partial<HostSummary> = {}): HostSummary => ({
   id: "h1",
   name: "vega",
+  asleep: false,
   daemonVersion: "0.1.0",
   latestDaemonVersion: null,
   outdated: false,
@@ -27,6 +28,7 @@ const summary = (o: Partial<HostSummary> = {}): HostSummary => ({
   memUsedBytes: 1,
   memTotalBytes: 2,
   diskMaxPercent: 10,
+  diskMaxMount: "/",
   gpuPercent: null,
   gpuMemPercent: null,
   peaks: { cpu: null, mem: null, gpu: null },
@@ -46,6 +48,8 @@ const emptySections = {
   tailscale: null,
   containers: null,
   executorCatalog: null,
+  guestUpdates: null,
+  security: null,
 };
 const host = (o: Partial<AttentionHost["sections"]> = {}, s: Partial<HostSummary> = {}): AttentionHost => ({
   summary: summary(s),
@@ -118,6 +122,12 @@ describe("attention rules", () => {
       ]),
     );
     expect(repoItems).toHaveLength(2);
+  });
+
+  it("names the repository of a copy an agent left with changes", () => {
+    const wt = project("x-1f2e", { modified: 1, mainWorktree: "/code/app" }, ago(4 * DAY_MS));
+    const titles = run({ hosts: [withProjects(wt)] }).map((i) => i.title);
+    expect(titles).toContain("app (copy x-1f2e): uncommitted changes older than 3 days");
   });
 
   it("names the host of daemon items and the folder of project items", () => {
@@ -197,6 +207,20 @@ describe("attention rules", () => {
       "agent-job-failed",
     );
     expect(kinds({ hosts: [host({ agentQueue: { ok: true, jobs: [job(ago(2 * DAY_MS))] } })] })).toEqual([]);
+    // It opens that job, not a page to look for it on.
+    const failed = host({ agentQueue: { ok: true, jobs: [job(ago(3600_000))] } });
+    const link = run({ hosts: [failed] }).find((i) => i.kind === "agent-job-failed")?.source.href ?? "";
+    expect(new URL(link, "http://x").pathname).toBe("/queue");
+    expect(new URL(link, "http://x").searchParams.get("job")).toMatch(new RegExp(`^${failed.summary.id}:\\d+$`));
+    // Cancelling a job is a choice, not a failure; agent-heavy reports it as done with exit 130.
+    const cancelled = { ...job(ago(3600_000)), state: "done", exitCode: 130 };
+    expect(kinds({ hosts: [host({ agentQueue: { ok: true, jobs: [cancelled] } })] })).toEqual([]);
+    // Killed from outside, or called failed by the queue itself: still a failure.
+    for (const j of [
+      { ...cancelled, exitCode: 143 },
+      { ...cancelled, state: "failed" },
+    ])
+      expect(kinds({ hosts: [host({ agentQueue: { ok: true, jobs: [j] } })] })).toEqual(["agent-job-failed"]);
   });
 
   it("flags stale LLM threads whose project has uncommitted work", () => {
@@ -215,6 +239,9 @@ describe("attention rules", () => {
       projects: { ok: true, roots: [], projects: [project("p", { modified: 2 })] },
     });
     expect(kinds({ hosts: [h] })).toContain("stale-thread");
+    expect(run({ hosts: [h] }).find((i) => i.kind === "stale-thread")?.source.href).toBe(
+      `/projects?host=${h.summary.id}&path=%2Fcode%2Fp`,
+    );
   });
 
   it("covers Proxmox, OPNsense, Tailscale, forges and k3s snapshots", () => {
@@ -329,6 +356,7 @@ describe("attention rules", () => {
               podCount: 0,
               labels: {},
               controlPlane: false,
+              cordoned: false,
               osImage: "",
               kernelVersion: "",
             },
@@ -400,6 +428,7 @@ describe("attention rules", () => {
                 podCount: 0,
                 labels: {},
                 controlPlane: false,
+                cordoned: false,
                 osImage: "",
                 kernelVersion: "",
               },

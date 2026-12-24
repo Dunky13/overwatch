@@ -2,21 +2,19 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { ProjectView } from "@overwatch/protocol";
 import { ProjectFlag, repoPath } from "@overwatch/protocol";
-import { shortPath } from "../format.ts";
 import { useHosts, useProjectActivity, useProjects } from "../queries.ts";
 import { HostName, identity } from "../identity.tsx";
 import type { IconName } from "../icons.tsx";
 import { Kpi, KpiRow } from "../kpi.tsx";
 import { CommitHeatmap } from "../heatmap.tsx";
-import { Async, Badge, Empty, ErrorState, ExtLink, PageHeader, Time, type Tone } from "../ui.tsx";
-import { remoteWebUrl } from "../url.ts";
+import { Async, Badge, Empty, ErrorState, PageHeader, Time, type Tone } from "../ui.tsx";
 
 const FLAG_LABEL: Record<ProjectFlag, string> = {
-  dirty: "Dirty",
-  unpushed: "Unpushed",
+  dirty: "Uncommitted",
+  unpushed: "Not pushed",
   "no-remote": "No remote",
   stale: "Stale",
-  plain: "Plain / untracked",
+  plain: "Not in git",
 };
 const parentOf = (p: string) => p.split("/").slice(0, -1).join("/") || "/";
 type Group = "none" | "host" | "root";
@@ -29,15 +27,18 @@ export function byRepo(list: ProjectView[]): Repo[] {
     const key = `${p.hostId}:${repoPath(p)}`;
     m.set(key, [...(m.get(key) ?? []), p]);
   }
-  return [...m]
-    .flatMap(([key, ps]) => {
-      const first = ps[0];
-      if (!first) return [];
-      const path = repoPath(first);
-      const main = ps.find((p) => p.path === path) ?? first;
-      return [{ key, path, main, worktrees: ps.filter((p) => p !== main) }];
-    })
-    .toSorted((a, b) => a.path.localeCompare(b.path));
+  return (
+    [...m]
+      .flatMap(([key, ps]) => {
+        const first = ps[0];
+        if (!first) return [];
+        const path = repoPath(first);
+        const main = ps.find((p) => p.path === path) ?? first;
+        return [{ key, path, main, worktrees: ps.filter((p) => p !== main) }];
+      })
+      // Folders that are not in git, mostly leftovers of agent worktrees, come after the real projects.
+      .toSorted((a, b) => Number(!a.main.git) - Number(!b.main.git) || a.path.localeCompare(b.path))
+  );
 }
 
 export const searchProjects = (list: ProjectView[], term: string): ProjectView[] => {
@@ -50,7 +51,7 @@ export const searchProjects = (list: ProjectView[], term: string): ProjectView[]
   );
 };
 
-// Dirty and plain are already said by the file counts and the "not git" branch cell.
+// Uncommitted and plain are already said by the file counts and the "not git" branch cell.
 const ROW_FLAGS: { f: ProjectFlag; text: string; tone: Tone }[] = [
   { f: "unpushed", text: "unpushed", tone: "info" },
   { f: "no-remote", text: "no remote", tone: "muted" },
@@ -111,19 +112,27 @@ function ActivityStrip({ projects }: { projects: ProjectView[] }) {
   );
 }
 
-function ProjectRow({ p, showHost }: { p: ProjectView; showHost: boolean }) {
+/** The page of the repository a checkout belongs to. */
+export const projectHref = (p: Pick<ProjectView, "hostId" | "path">) =>
+  `/projects?${new URLSearchParams({ host: p.hostId, path: p.path })}`;
+
+// `here`: on the project's own page, where its name is no link.
+function ProjectRow({ p, showHost, here }: { p: ProjectView; showHost: boolean; here: boolean }) {
   const g = p.git;
-  const origin = g?.remotes.find((r) => r.name === "origin") ?? g?.remotes[0];
   const aheadBehind = [g?.ahead ? `${g.ahead} ahead` : "", g?.behind ? `${g.behind} behind` : ""]
     .filter(Boolean)
     .join(", ");
   return (
     <li className="row project-row" title={p.path}>
       <span className="row-main">
-        <ExtLink href={origin ? remoteWebUrl(origin.url) : null}>
+        {here ? (
           <strong>{p.name}</strong>
-        </ExtLink>
-        <span className="muted small mono">{shortPath(p.path, 2)}</span>
+        ) : (
+          <Link to={projectHref(p)}>
+            <strong>{p.name}</strong>
+          </Link>
+        )}
+        <span className="muted small mono">{p.path.replace(/^\/(Users|home)\/[^/]+/, "~")}</span>
       </span>
       {showHost ? (
         <span className="row-host" title={p.hostName}>
@@ -166,22 +175,22 @@ function ProjectRow({ p, showHost }: { p: ProjectView; showHost: boolean }) {
   );
 }
 
-function RepoRows({ r, showHost }: { r: Repo; showHost: boolean }) {
+export function RepoRows({ r, showHost, here = false }: { r: Repo; showHost: boolean; here?: boolean }) {
   const n = r.worktrees.length;
   const dirty = r.worktrees.filter((p) => p.flags.includes("dirty")).length;
   return (
     <>
-      <ProjectRow p={r.main} showHost={showHost} />
+      <ProjectRow p={r.main} showHost={showHost} here={here} />
       {n > 0 ? (
         <li className="row-worktrees">
           <details>
             <summary className="small">
               {n} more {n === 1 ? "worktree" : "worktrees"} of {r.main.name}
-              {dirty > 0 ? <span className="muted">{` · ${dirty} dirty`}</span> : null}
+              {dirty > 0 ? <span className="muted">{` · ${dirty} uncommitted`}</span> : null}
             </summary>
             <ul className="rows">
               {r.worktrees.map((p) => (
-                <ProjectRow key={`${p.hostId}:${p.path}`} p={p} showHost={showHost} />
+                <ProjectRow key={`${p.hostId}:${p.path}`} p={p} showHost={showHost} here={here} />
               ))}
             </ul>
           </details>
@@ -230,7 +239,6 @@ export function ProjectsPage() {
   const flagParsed = ProjectFlag.safeParse(params.get("filter"));
   const filter = flagParsed.success ? flagParsed.data : undefined;
   const host = params.get("host") ?? undefined;
-  const path = params.get("path");
   const [term, setTerm] = useState("");
   const [group, setGroup] = useState<Group>("host");
   const q = useProjects(undefined, host);
@@ -239,7 +247,6 @@ export function ProjectsPage() {
     const n = new URLSearchParams(params);
     if (v) n.set(k, v);
     else n.delete(k);
-    n.delete("path");
     setParams(n, { replace: true });
   };
   const all = q.data?.projects ?? [];
@@ -248,9 +255,9 @@ export function ProjectsPage() {
   const count = (f: ProjectFlag) =>
     allRepos.filter((r) => [r.main, ...r.worktrees].some((p) => p.flags.includes(f))).length;
   const shown = useMemo(() => {
-    const base = path ? all.filter((p) => p.path === path) : filter ? all.filter((p) => p.flags.includes(filter)) : all;
+    const base = filter ? all.filter((p) => p.flags.includes(filter)) : all;
     return searchProjects(base, term);
-  }, [all, term, path, filter]);
+  }, [all, term, filter]);
   const repos = useMemo(() => byRepo(shown), [shown]);
   const groups = useMemo(() => {
     const m = new Map<string, Repo[]>();
@@ -261,12 +268,12 @@ export function ProjectsPage() {
     }
     return [...m].toSorted((a, b) => a[0].localeCompare(b[0]));
   }, [repos, group]);
-  const KPI: { f: ProjectFlag; icon: IconName; caption: string }[] = [
-    { f: "dirty", icon: "folder", caption: "uncommitted" },
-    { f: "unpushed", icon: "git", caption: "branches not pushed" },
-    { f: "no-remote", icon: "cloud", caption: "git, no remote" },
-    { f: "stale", icon: "pulse", caption: "untouched a while" },
-    { f: "plain", icon: "list", caption: "not under git" },
+  const KPI: { f: ProjectFlag; icon: IconName }[] = [
+    { f: "dirty", icon: "folder" },
+    { f: "unpushed", icon: "git" },
+    { f: "no-remote", icon: "cloud" },
+    { f: "stale", icon: "pulse" },
+    { f: "plain", icon: "list" },
   ];
   return (
     <>
@@ -278,15 +285,12 @@ export function ProjectsPage() {
             icon={k.icon}
             label={FLAG_LABEL[k.f]}
             value={count(k.f)}
-            caption={k.caption}
             pressed={filter === k.f}
             onPress={() => set("filter", filter === k.f ? null : k.f)}
             tone={k.f === "dirty" && count("dirty") ? "warn" : undefined}
           />
         ))}
       </KpiRow>
-      {all.length > 0 ? <ActivityStrip projects={all} /> : null}
-      <ProjectHeatmap projects={all} />
       <div className="filters" role="search">
         <label className="field">
           <span>Search</span>
@@ -298,9 +302,9 @@ export function ProjectsPage() {
           />
         </label>
         <label className="field">
-          <span>Host</span>
+          <span>Machine</span>
           <select value={host ?? ""} onChange={(e) => set("host", e.target.value || null)}>
-            <option value="">All hosts</option>
+            <option value="">All machines</option>
             {hosts.data?.hosts.map((h) => (
               <option key={h.id} value={h.id}>
                 {h.name}
@@ -314,20 +318,12 @@ export function ProjectsPage() {
             value={group}
             onChange={(e) => setGroup(e.target.value === "host" || e.target.value === "root" ? e.target.value : "none")}
           >
-            <option value="host">Host</option>
+            <option value="host">Machine</option>
             <option value="root">Folder</option>
             <option value="none">Nothing</option>
           </select>
         </label>
       </div>
-      {path ? (
-        <p className="banner banner-info">
-          Showing one project.{" "}
-          <button type="button" className="linkish" onClick={() => set("path", null)}>
-            Show all
-          </button>
-        </p>
-      ) : null}
       <Async q={q} label="Loading projects">
         {(d) =>
           shown.length === 0 ? (
@@ -343,7 +339,8 @@ export function ProjectsPage() {
           ) : (
             <>
               <p className="muted small" aria-live="polite">
-                {repos.length} projects · {shown.length} of {d.total} checkouts
+                {repos.length} {repos.length === 1 ? "project" : "projects"}, {shown.length}{" "}
+                {shown.length === 1 ? "folder" : "folders"}
               </p>
               {groups.map(([name, list]) => (
                 <section key={name} aria-label={name || "Projects"} className="group">
@@ -363,6 +360,10 @@ export function ProjectsPage() {
           )
         }
       </Async>
+      <div className="project-history">
+        {all.length > 0 ? <ActivityStrip projects={all} /> : null}
+        <ProjectHeatmap projects={all} />
+      </div>
     </>
   );
 }

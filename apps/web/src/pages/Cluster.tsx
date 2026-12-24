@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { z } from "zod";
 import { compareK3s, type K3sSnapshot, type LabelSelector } from "@overwatch/protocol";
+import { hostState } from "./Hosts.tsx";
 import { K3sGate } from "../gate.tsx";
 import { bytes, percent, piThrottleFlags, ratioPercent } from "../format.ts";
 import { useHosts, usePodLogs, type PodLogParams } from "../queries.ts";
 import { HostName } from "../identity.tsx";
-import { missingCaption, useK3sData } from "../integrations.ts";
+import { missingCaption, restingNodes, useK3sData } from "../integrations.ts";
 import { Kpi, KpiRow, SegMeter } from "../kpi.tsx";
 import { Async, Badge, Empty, Meter, PageHeader, Section, Time } from "../ui.tsx";
+import { PiUpdates } from "./PiUpdates.tsx";
 
 type K3s = z.infer<typeof K3sSnapshot>;
 type K3sNode = K3s["nodes"][number];
@@ -52,7 +54,7 @@ function UpgradePanel({ k }: { k: K3s }) {
   const os = k.upgradePlans?.find((p) => p.name === "os-upgrade");
   const applying = (k.upgradePlans ?? []).flatMap((p) => p.applying.map((n) => `${n} (${p.name})`));
   return (
-    <Section title="Upgrades">
+    <Section title="Kubernetes version">
       {k.upgradePlans === null ? (
         <p className="muted">
           Upgrade Plans are not readable: the system-upgrade-controller is missing, or the hub may not read
@@ -89,9 +91,7 @@ function UpgradePanel({ k }: { k: K3s }) {
               <Link className="btn" to={actionLink({ target: "os", label: runLabel(new Date()) })}>
                 Plan OS update
               </Link>
-            ) : (
-              <span className="muted small">No os-upgrade Plan in the cluster yet.</span>
-            )}
+            ) : null}
           </div>
           <p className="muted small">
             A plan opens a pull request in the cluster's GitOps repo; after it is merged, Flux applies it and the
@@ -237,48 +237,55 @@ function PiNodes() {
   return (
     <Async q={q}>
       {({ hosts }) => {
-        const pis = hosts.filter((h) => h.roles.includes("pi") || h.roles.includes("k3s"));
-        return pis.length === 0 ? (
+        const all = hosts.filter((h) => h.roles.includes("pi") || h.roles.includes("k3s"));
+        const pis = all.filter((h) => !h.asleep);
+        const off = all.filter((h) => h.asleep).map((h) => h.name);
+        return all.length === 0 ? (
           <Empty title="No Pi or k3s hosts reporting">Pair a host with the pi or k3s role.</Empty>
         ) : (
-          <ul className="racks">
-            {pis.map((h) => (
-              <li key={h.id}>
-                <Link to={`/hosts/${h.id}`} className="rack">
-                  <span className="rack-head">
-                    <HostName name={h.name} />
-                    <span className={`row-status st-${h.online ? "ok" : "error"}`}>
-                      <i aria-hidden="true" />
-                      {h.online ? "Online" : "Silent"}
+          <>
+            {off.length > 0 ? <p className="muted">Switched off on purpose: {off.join(", ")}.</p> : null}
+            <ul className="racks">
+              {pis.map((h) => (
+                <li key={h.id}>
+                  <Link to={`/hosts/${h.id}`} className="rack">
+                    <span className="rack-head">
+                      <HostName name={h.name} />
+                      <span className={`row-status st-${hostState(h)[1]}`}>
+                        <i aria-hidden="true" />
+                        {hostState(h)[0]}
+                      </span>
                     </span>
-                  </span>
-                  <span className="rack-meter">
-                    <span className="muted small">CPU</span>
-                    {h.cpuPercent === null ? (
-                      <span className="muted">n/a</span>
-                    ) : (
-                      <Meter value={h.cpuPercent} label={`${h.name} CPU`} />
-                    )}
-                    <b className="mono small">{h.cpuPercent === null ? "" : percent(h.cpuPercent)}</b>
-                  </span>
-                  <span className="rack-meter">
-                    <span className="muted small">Mem</span>
-                    {h.memUsedBytes === null || h.memTotalBytes === null ? (
-                      <span className="muted">n/a</span>
-                    ) : (
-                      <Meter value={ratioPercent(h.memUsedBytes, h.memTotalBytes)} label={`${h.name} memory`} />
-                    )}
-                    <b className="mono small">
-                      {h.memUsedBytes === null || h.memTotalBytes === null
-                        ? ""
-                        : percent(ratioPercent(h.memUsedBytes, h.memTotalBytes))}
-                    </b>
-                  </span>
-                  {h.piThrottled ? <Badge tone="warn">{piThrottleFlags(h.piThrottled)[0] ?? "Throttled"}</Badge> : null}
-                </Link>
-              </li>
-            ))}
-          </ul>
+                    <span className="rack-meter">
+                      <span className="muted small">CPU</span>
+                      {h.cpuPercent === null ? (
+                        <span className="muted">n/a</span>
+                      ) : (
+                        <Meter value={h.cpuPercent} label={`${h.name} CPU`} />
+                      )}
+                      <b className="mono small">{h.cpuPercent === null ? "" : percent(h.cpuPercent)}</b>
+                    </span>
+                    <span className="rack-meter">
+                      <span className="muted small">Mem</span>
+                      {h.memUsedBytes === null || h.memTotalBytes === null ? (
+                        <span className="muted">n/a</span>
+                      ) : (
+                        <Meter value={ratioPercent(h.memUsedBytes, h.memTotalBytes)} label={`${h.name} memory`} />
+                      )}
+                      <b className="mono small">
+                        {h.memUsedBytes === null || h.memTotalBytes === null
+                          ? ""
+                          : percent(ratioPercent(h.memUsedBytes, h.memTotalBytes))}
+                      </b>
+                    </span>
+                    {h.piThrottled ? (
+                      <Badge tone="warn">{piThrottleFlags(h.piThrottled)[0] ?? "Throttled"}</Badge>
+                    ) : null}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </>
         );
       }}
     </Async>
@@ -290,6 +297,8 @@ function ClusterKpis() {
   const hosts = useHosts();
   const nodes = k.data?.nodes;
   const ready = nodes?.filter((n) => n.ready).length ?? 0;
+  const resting = restingNodes(nodes ?? [], hosts.data?.hosts ?? []).size;
+  const expected = (nodes?.length ?? 0) - resting;
   const throttled = hosts.data?.hosts.filter((h) => h.piThrottled).length ?? 0;
   return (
     <KpiRow label="Cluster summary">
@@ -297,15 +306,15 @@ function ClusterKpis() {
         icon="queue"
         label="Nodes ready"
         value={nodes ? ready : "—"}
-        unit={nodes ? `/ ${nodes.length}` : undefined}
-        caption={nodes ? undefined : missingCaption("k3s", k)}
+        unit={nodes ? `/ ${expected}` : undefined}
+        caption={nodes ? (resting ? `${resting} switched off on purpose` : undefined) : missingCaption("k3s", k)}
         glyph={
           nodes ? (
             <SegMeter
               lit={ready}
-              total={Math.max(nodes.length, 1)}
-              label={`${ready} of ${nodes.length} nodes ready`}
-              tone={ready < nodes.length ? "bad" : "ok"}
+              total={Math.max(expected, 1)}
+              label={`${ready} of ${expected} nodes ready`}
+              tone={ready < expected ? "bad" : "ok"}
             />
           ) : undefined
         }
@@ -336,6 +345,7 @@ function ClusterKpis() {
 }
 
 export function ClusterPage() {
+  const hosts = useHosts().data?.hosts ?? [];
   return (
     <>
       <PageHeader title="Cluster" lede="The Raspberry Pi k3s cluster.">
@@ -350,145 +360,153 @@ export function ClusterPage() {
         </div>
         <PiNodes />
       </section>
+      <PiUpdates />
       <K3sGate>
-        {(k) => (
-          <>
-            <Section title="Kubernetes nodes">
-              <table className="rtable">
-                <thead>
-                  <tr>
-                    <th scope="col">Node</th>
-                    <th scope="col">Status</th>
-                    <th scope="col">CPU</th>
-                    <th scope="col">Memory</th>
-                    <th scope="col">Pods</th>
-                    <th scope="col">k3s</th>
-                    <th scope="col">OS</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {k.nodes.map((n) => (
-                    <tr key={n.name}>
-                      <th scope="row" data-label="Node">
-                        {n.name}
-                        {n.controlPlane ? <span className="chip">control plane</span> : null}
-                        {n.labels["fleet.example.net/tier"] ? (
-                          <span className="muted small block">tier {n.labels["fleet.example.net/tier"]}</span>
-                        ) : null}
-                      </th>
-                      <td data-label="Status">
-                        <Badge tone={n.ready ? "ok" : "bad"}>{n.ready ? "Ready" : "Not ready"}</Badge>
-                      </td>
-                      <td data-label="CPU">
-                        {n.cpuUsage === null ? (
-                          <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
-                        ) : (
-                          <div className="meter-cell">
-                            <Meter value={ratioPercent(n.cpuUsage, n.cpuAllocatable)} label={`${n.name} CPU`} />
-                            <span className="mono small">
-                              {n.cpuUsage.toFixed(2)} / {n.cpuAllocatable}
-                            </span>
-                          </div>
-                        )}
-                      </td>
-                      <td data-label="Memory">
-                        {n.memUsageBytes === null ? (
-                          <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
-                        ) : (
-                          <div className="meter-cell">
-                            <Meter
-                              value={ratioPercent(n.memUsageBytes, n.memAllocatableBytes)}
-                              label={`${n.name} memory`}
-                            />
-                            <span className="mono small">
-                              {bytes(n.memUsageBytes)} / {bytes(n.memAllocatableBytes)}
-                            </span>
-                          </div>
-                        )}
-                      </td>
-                      <td data-label="Pods" className="mono">
-                        {n.podCount}
-                      </td>
-                      <td data-label="k3s" className="small">
-                        <span className="mono">{n.kubeletVersion}</span>
-                        {k.latestK3s && compareK3s(k.latestK3s, n.kubeletVersion) > 0 ? (
-                          <Badge tone="warn">{`${k.latestK3s} available`}</Badge>
-                        ) : null}
-                        <span className="muted block">
-                          {(() => {
-                            const plan = coveredBy(k, n);
-                            if (!plan) return "upgraded by hand";
-                            return plan.applying.includes(n.name) ? `upgrading (${plan.name})` : `via ${plan.name}`;
-                          })()}
-                        </span>
-                      </td>
-                      <td data-label="OS" className="small">
-                        {n.osImage || "n/a"}
-                        <span className="muted block mono">{n.kernelVersion}</span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <p className="muted small">{k.totalRestarts} container restarts in total.</p>
-            </Section>
-            <UpgradePanel k={k} />
-            <PodsByNode k={k} />
-            <Section title={`Pods not ready (${k.notReadyPods.length})`}>
-              {k.notReadyPods.length === 0 ? (
-                <Empty title="All pods are ready" />
-              ) : (
+        {(k) => {
+          const off = restingNodes(k.nodes, hosts);
+          return (
+            <>
+              <Section title="Kubernetes nodes">
                 <table className="rtable">
                   <thead>
                     <tr>
-                      <th scope="col">Pod</th>
                       <th scope="col">Node</th>
-                      <th scope="col">Phase</th>
-                      <th scope="col">Reason</th>
-                      <th scope="col">Restarts</th>
+                      <th scope="col">Status</th>
+                      <th scope="col">CPU</th>
+                      <th scope="col">Memory</th>
+                      <th scope="col">Pods</th>
+                      <th scope="col">k3s</th>
+                      <th scope="col">OS</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {k.notReadyPods.map((p) => (
-                      <tr key={`${p.namespace}/${p.name}`}>
-                        <th scope="row" data-label="Pod">
-                          {p.name}
-                          <span className="muted small block">{p.namespace}</span>
-                        </th>
-                        <td data-label="Node">{p.node ?? "unscheduled"}</td>
-                        <td data-label="Phase">
-                          <Badge tone="warn">{p.phase}</Badge>
-                        </td>
-                        <td data-label="Reason">{p.reason ?? "n/a"}</td>
-                        <td data-label="Restarts" className="mono">
-                          {p.restarts}
-                        </td>
-                      </tr>
-                    ))}
+                    {k.nodes
+                      .toSorted((a, b) => Number(b.ready) - Number(a.ready))
+                      .map((n) => (
+                        <tr key={n.name}>
+                          <th scope="row" data-label="Node">
+                            {n.name}
+                            {n.controlPlane ? <span className="chip">control plane</span> : null}
+                            {n.labels["fleet.example.net/tier"] ? (
+                              <span className="muted small block">tier {n.labels["fleet.example.net/tier"]}</span>
+                            ) : null}
+                          </th>
+                          <td data-label="Status">
+                            <Badge tone={n.ready ? "ok" : off.has(n.name) ? "muted" : "bad"}>
+                              {n.ready ? "Ready" : off.has(n.name) ? "Off on purpose" : "Not ready"}
+                            </Badge>
+                          </td>
+                          <td data-label="CPU">
+                            {n.cpuUsage === null ? (
+                              <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
+                            ) : (
+                              <div className="meter-cell">
+                                <Meter value={ratioPercent(n.cpuUsage, n.cpuAllocatable)} label={`${n.name} CPU`} />
+                                <span className="mono small">
+                                  {n.cpuUsage.toFixed(2)} / {n.cpuAllocatable}
+                                </span>
+                              </div>
+                            )}
+                          </td>
+                          <td data-label="Memory">
+                            {n.memUsageBytes === null ? (
+                              <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
+                            ) : (
+                              <div className="meter-cell">
+                                <Meter
+                                  value={ratioPercent(n.memUsageBytes, n.memAllocatableBytes)}
+                                  label={`${n.name} memory`}
+                                />
+                                <span className="mono small">
+                                  {bytes(n.memUsageBytes)} / {bytes(n.memAllocatableBytes)}
+                                </span>
+                              </div>
+                            )}
+                          </td>
+                          <td data-label="Pods" className="mono">
+                            {n.podCount}
+                          </td>
+                          <td data-label="k3s" className="small">
+                            <span className="mono">{n.kubeletVersion}</span>
+                            {k.latestK3s && compareK3s(k.latestK3s, n.kubeletVersion) > 0 ? (
+                              <Badge tone="warn">{`${k.latestK3s} available`}</Badge>
+                            ) : null}
+                            <span className="muted block">
+                              {(() => {
+                                const plan = coveredBy(k, n);
+                                if (!plan) return "upgraded by hand";
+                                return plan.applying.includes(n.name) ? `upgrading (${plan.name})` : `via ${plan.name}`;
+                              })()}
+                            </span>
+                          </td>
+                          <td data-label="OS" className="small">
+                            {n.osImage || "n/a"}
+                            <span className="muted block mono">{n.kernelVersion}</span>
+                          </td>
+                        </tr>
+                      ))}
                   </tbody>
                 </table>
-              )}
-            </Section>
-            <Section title="Recent warnings">
-              {k.warningEvents.length === 0 ? (
-                <Empty title="No warning events" />
-              ) : (
-                <ul className="events">
-                  {k.warningEvents.map((e, i) => (
-                    <li key={i}>
-                      <strong>{e.reason}</strong>{" "}
-                      <span className="mono small">
-                        {e.object} in {e.namespace}
-                      </span>
-                      {e.count > 1 ? ` x${e.count}` : ""} <Time iso={e.lastSeen} />
-                      <p className="muted">{e.message}</p>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Section>
-          </>
-        )}
+                <p className="muted small">{k.totalRestarts} container restarts in total.</p>
+              </Section>
+              <UpgradePanel k={k} />
+              <PodsByNode k={k} />
+              <Section title={`Pods not ready (${k.notReadyPods.length})`}>
+                {k.notReadyPods.length === 0 ? (
+                  <Empty title="All pods are ready" />
+                ) : (
+                  <table className="rtable">
+                    <thead>
+                      <tr>
+                        <th scope="col">Pod</th>
+                        <th scope="col">Node</th>
+                        <th scope="col">Phase</th>
+                        <th scope="col">Reason</th>
+                        <th scope="col">Restarts</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {k.notReadyPods.map((p) => (
+                        <tr key={`${p.namespace}/${p.name}`}>
+                          <th scope="row" data-label="Pod">
+                            {p.name}
+                            <span className="muted small block">{p.namespace}</span>
+                          </th>
+                          <td data-label="Node">{p.node ?? "unscheduled"}</td>
+                          <td data-label="Phase">
+                            <Badge tone="warn">{p.phase}</Badge>
+                          </td>
+                          <td data-label="Reason">{p.reason ?? "n/a"}</td>
+                          <td data-label="Restarts" className="mono">
+                            {p.restarts}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Section>
+              <Section title="Recent warnings">
+                {k.warningEvents.length === 0 ? (
+                  <Empty title="No warning events" />
+                ) : (
+                  <ul className="events">
+                    {k.warningEvents.map((e, i) => (
+                      <li key={i}>
+                        <strong>{e.reason}</strong>{" "}
+                        <span className="mono small">
+                          {e.object} in {e.namespace}
+                        </span>
+                        {e.count > 1 ? ` x${e.count}` : ""} <Time iso={e.lastSeen} />
+                        <p className="muted">{e.message}</p>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Section>
+            </>
+          );
+        }}
       </K3sGate>
     </>
   );

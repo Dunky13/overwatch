@@ -171,7 +171,7 @@ describe("ignored volumes", () => {
     const send = async () => {
       const r = report("mbp");
       if (!r.system?.ok) throw new Error("fixture has no system sample");
-      r.system.disks.push({ mount: "/Volumes/Rex", fs: "apfs", totalBytes: 100, usedBytes: 99 });
+      r.system.disks.push({ mount: "/Volumes/Rex", fs: "apfs", totalBytes: 100e9, usedBytes: 99e9 });
       const res = await app.inject({
         method: "POST",
         url: "/api/daemon/v1/report",

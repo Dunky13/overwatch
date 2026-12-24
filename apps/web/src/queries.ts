@@ -1,9 +1,11 @@
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import {
+  AcknowledgeRequest,
   AlertsStatus,
   ActionList,
   ActivityList,
+  WhatsGoingOn,
   AuditList,
   CatalogList,
   EnrolHostRequest,
@@ -13,7 +15,9 @@ import {
   HealthResponse,
   HostDetail,
   HostList,
+  HomelabView,
   HostRole,
+  PiUpdateList,
   Plan,
   HostSummary,
   IgnoredVolumes,
@@ -37,6 +41,7 @@ import {
   UsageResponse,
   SkillList,
   ThreadList,
+  WakeDeviceInput,
 } from "@overwatch/protocol";
 import { api } from "./api.ts";
 
@@ -67,6 +72,8 @@ export const keys = {
   scan: ["scan"],
   scans: ["scans"],
   alerts: ["alerts"],
+  homelab: ["homelab"],
+  piUpdates: ["pi-updates"],
 } as const;
 
 const PlanList = z.object({ plans: z.array(Plan) });
@@ -173,12 +180,13 @@ export const useCatalog = (enabled: boolean) =>
   });
 
 // While an execution runs server-side, poll the plan until it settles.
-export const usePlan = (id: string | null) =>
+/** `starting`: its execution was just asked for, and the answer may take a while. */
+export const usePlan = (id: string | null, starting = false) =>
   useQuery({
     queryKey: keys.plan(id ?? ""),
     queryFn: ({ signal }) => api(`/api/actions/plans/${id}`, Plan, { signal }),
     enabled: Boolean(id),
-    refetchInterval: (q) => (q.state.data?.status === "executing" ? 1500 : false),
+    refetchInterval: (q) => (starting || q.state.data?.status === "executing" ? 1500 : false),
   });
 
 export function useCreatePlan() {
@@ -320,6 +328,13 @@ export const useUsage = (p: UsageParams) =>
     queryFn: ({ signal }) => api(`/api/usage?${new URLSearchParams(p)}`, UsageResponse, { signal }),
     placeholderData: keepPreviousData,
   });
+export const useWhatsGoingOn = () =>
+  useQuery({
+    queryKey: ["activity", "now"],
+    queryFn: ({ signal }) => api("/api/activity/now", WhatsGoingOn, { signal }),
+    // A machine that goes silent sends no event.
+    refetchInterval: 60_000,
+  });
 export const useActivity = () =>
   useQuery({ queryKey: ["activity"], queryFn: ({ signal }) => api("/api/activity/recent", ActivityList, { signal }) });
 
@@ -358,3 +373,46 @@ export function useSendTestAlert() {
     onSuccess: (s) => qc.setQueryData(keys.alerts, s),
   });
 }
+
+export const useHomelab = () =>
+  useQuery({ queryKey: keys.homelab, queryFn: ({ signal }) => api("/api/homelab", HomelabView, { signal }) });
+
+export const usePiUpdates = () =>
+  useQuery({
+    queryKey: keys.piUpdates,
+    queryFn: ({ signal }) => api("/api/cluster/updates", PiUpdateList, { signal }),
+  });
+export function useCancelPiUpdate() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (hostId: string) =>
+      api(`/api/cluster/updates/${encodeURIComponent(hostId)}/cancel`, PiUpdateList, { method: "POST" }),
+    onSuccess: (list) => qc.setQueryData(keys.piUpdates, list),
+    // It may have just started: show what is true now.
+    onError: () => void qc.invalidateQueries({ queryKey: keys.piUpdates }),
+  });
+}
+
+// Every homelab write answers with the whole view.
+function useHomelabWrite<V>(send: (v: V) => Promise<z.infer<typeof HomelabView>>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: send,
+    onSuccess: (view) => {
+      qc.setQueryData(keys.homelab, view);
+      void qc.invalidateQueries({ queryKey: keys.overview });
+    },
+  });
+}
+export const useAcknowledgeFinding = () =>
+  useHomelabWrite((body: z.infer<typeof AcknowledgeRequest>) =>
+    api("/api/homelab/findings", HomelabView, { method: "POST", body }),
+  );
+export const useSaveWakeDevice = () =>
+  useHomelabWrite((body: z.infer<typeof WakeDeviceInput>) =>
+    api("/api/homelab/devices", HomelabView, { method: "POST", body }),
+  );
+export const useDeleteWakeDevice = () =>
+  useHomelabWrite((id: string) =>
+    api(`/api/homelab/devices/${encodeURIComponent(id)}`, HomelabView, { method: "DELETE" }),
+  );

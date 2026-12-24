@@ -318,3 +318,26 @@ export const llmTraceHosts = sqliteTable("llm_trace_hosts", {
   // The daemon run lastDropped belongs to: a new run counts from zero again.
   lastRun: text("last_run"),
 });
+
+// Devices the owner wakes with Wake-on-LAN.
+export const wakeDevices = sqliteTable("wake_devices", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  mac: text("mac").notNull().unique(), // lower case, colon separated
+  ip: text("ip").notNull(),
+  createdAt: ts("created_at").notNull(),
+});
+
+// Security findings the owner marked as intended.
+export const acknowledgedFindings = sqliteTable("acknowledged_findings", {
+  key: text("key").primaryKey(),
+  acknowledgedAt: ts("acknowledged_at").notNull(),
+});
+
+// Latest GitHub release of each app running in a guest; a null version means the last check found none.
+export const appReleases = sqliteTable("app_releases", {
+  repo: text("repo").primaryKey(), // owner/name
+  version: text("version"),
+  url: text("url"),
+  checkedAt: ts("checked_at").notNull(),
+});

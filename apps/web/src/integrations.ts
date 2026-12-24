@@ -70,3 +70,15 @@ export function missingCaption(
   if (i.status?.status === "not-configured") return `${name} not configured`;
   return "No data yet";
 }
+
+export const gatewayUp = (status: string): boolean => /online|up|none/i.test(status);
+
+/** Cluster nodes whose machine was switched off on purpose. One that is out of service while its machine reports is broken. */
+export function restingNodes(
+  nodes: { name: string; ready: boolean }[],
+  hosts: { name: string; asleep: boolean }[],
+): ReadonlySet<string> {
+  const short = (n: string) => n.toLowerCase().split(".")[0] ?? "";
+  const asleep = new Set(hosts.filter((h) => h.asleep).map((h) => short(h.name)));
+  return new Set(nodes.filter((n) => !n.ready && asleep.has(short(n.name))).map((n) => n.name));
+}

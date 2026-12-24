@@ -1,13 +1,57 @@
 import type { FastifyPluginAsync } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { ApiError, PodLogs, PodLogsQuery } from "@overwatch/protocol";
+import { and, eq } from "drizzle-orm";
+import { ApiError, IdParam, PiUpdateList, PodLogs, PodLogsQuery } from "@overwatch/protocol";
+import { audit } from "../actions/engine.ts";
 import type { AppDeps } from "../app.ts";
+import { executorJobs } from "../db/schema.ts";
 import { HttpError } from "../http.ts";
+import { listHosts } from "../integrations/daemons/hosts.ts";
+import { toJson } from "../json.ts";
+import { piUpdates } from "../piUpdates.ts";
+import { actorOf } from "./guards.ts";
 
 const MAX_CHARS = 256 * 1024;
 
 export const clusterRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance, { deps }) => {
   const app = instance.withTypeProvider<ZodTypeProvider>();
+  const updates = () => ({ pis: piUpdates(deps.db, listHosts(deps.db, deps.now())) });
+
+  app.get("/api/cluster/updates", { schema: { response: { 200: PiUpdateList } } }, async () => updates());
+
+  // Takes back an update that has not started. One that has started always finishes.
+  app.post(
+    "/api/cluster/updates/:id/cancel",
+    { schema: { params: IdParam, response: { 200: PiUpdateList, 409: ApiError } } },
+    async (req, reply) => {
+      const now = deps.now();
+      const { changes } = deps.db
+        .update(executorJobs)
+        .set({ status: "cancelled", finishedAt: now })
+        .where(
+          and(
+            eq(executorJobs.hostId, req.params.id),
+            eq(executorJobs.kind, "host.update"),
+            eq(executorJobs.status, "queued"),
+          ),
+        )
+        .run();
+      if (changes === 0)
+        return reply
+          .status(409)
+          .send({ statusCode: 409, error: "Conflict", message: "No update is waiting: it may have just started" });
+      const view = updates();
+      audit(deps.db, {
+        at: now,
+        actor: actorOf(req),
+        kind: "update",
+        summary: `Took back the waiting update of ${view.pis.find((p) => p.hostId === req.params.id)?.name ?? "a machine"}`,
+        payload: toJson({ hostId: req.params.id }),
+      });
+      deps.bus.emit("job", req.params.id, now);
+      return view;
+    },
+  );
 
   app.get(
     "/api/cluster/logs",

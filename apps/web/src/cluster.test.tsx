@@ -1,8 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { compareK3s, LabelSelector } from "@overwatch/protocol";
+import { compareK3s, LabelSelector, type PiUpdate } from "@overwatch/protocol";
+import { MemoryRouter } from "react-router";
 import { PodsByNode, selects } from "./pages/Cluster.tsx";
+import { PiUpdates } from "./pages/PiUpdates.tsx";
+import { ToastProvider } from "./toast.tsx";
 
 describe("upgrade plan selectors", () => {
   // The live k3s-agent / k3s-server selectors from pi-cluster, parsed like the hub does.
@@ -55,6 +58,7 @@ describe("pods by node", () => {
       podCount: 1,
       labels: {},
       controlPlane,
+      cordoned: false,
       osImage: "Debian GNU/Linux 13 (trixie)",
       kernelVersion: "6.18",
     });
@@ -97,5 +101,114 @@ describe("pods by node", () => {
     await user.selectOptions(screen.getByLabelText("Container"), "sidecar");
     await user.click(screen.getByLabelText(/Previous instance/));
     expect(urls.at(-1)).toContain("container=sidecar&tail=300&previous=true");
+  });
+});
+
+describe("system updates of the Pis", () => {
+  const pi = (name: string, o: Partial<PiUpdate> = {}): PiUpdate => ({
+    hostId: name,
+    name,
+    online: true,
+    asleep: false,
+    controlPlane: false,
+    blocked: null,
+    check: { ok: true, checkedAt: new Date().toISOString(), pending: 0, security: 0, removes: [], refreshError: null },
+    job: null,
+    ...o,
+  });
+  const waiting = (security: number, refreshError: string | null = null): PiUpdate["check"] => ({
+    ok: true,
+    checkedAt: new Date().toISOString(),
+    pending: 42,
+    security,
+    removes: [],
+    refreshError,
+  });
+  const off = { online: false, asleep: true, check: null };
+  const at = new Date().toISOString();
+
+  function show(pis: PiUpdate[]) {
+    const calls: { url: string; body: string }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (init?.method === "POST") calls.push({ url, body: typeof init.body === "string" ? init.body : "" });
+        const body = url === "/api/cluster/updates" || url.endsWith("/cancel") ? { pis } : { hosts: [] };
+        return Promise.resolve(new Response(JSON.stringify(body)));
+      }),
+    );
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <MemoryRouter>
+          <ToastProvider>
+            <PiUpdates />
+          </ToastProvider>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    return calls;
+  }
+
+  it("updates only what is on and has something waiting, and offers the sleeping ones apart", async () => {
+    const calls = show([
+      pi("lyra", { check: waiting(11) }),
+      pi("mira"),
+      pi("perseus", off),
+      pi("sirius", off),
+      pi("vega", { controlPlane: true, check: waiting(12) }),
+    ]);
+    expect(await screen.findByText("42 packages, 12 security")).toBeInTheDocument();
+    expect(screen.getByText("Nothing waiting")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update mira" })).toBeNull();
+    expect(screen.getByText(/Off on purpose, not checked: perseus, sirius/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Update lyra, vega" }));
+    await userEvent.click(screen.getByRole("button", { name: "Update the 2 others when next on" }));
+    expect(calls.map((c) => JSON.parse(c.body))).toEqual([
+      { input: { hostIds: ["lyra", "vega"] } },
+      { input: { hostIds: ["perseus", "sirius"] } },
+    ]);
+  });
+
+  it("never shows a failure or an old list as up to date", async () => {
+    show([
+      pi("lyra", { job: { state: "failed", at, log: "E: broken" } }),
+      pi("mira", {
+        check: { ok: true, checkedAt: at, pending: 0, security: 0, removes: [], refreshError: "E: offline" },
+      }),
+      pi("perseus", { ...off, job: { state: "failed", at, log: "half installed" } }),
+      pi("sirius", { check: { ok: false, error: "no apt" } }),
+      pi("norma", { online: false, check: null }),
+      pi("vega", { blocked: { reason: "vega needs daemon 0.1.7 or newer (it runs 0.1.6).", oldDaemon: true } }),
+    ]);
+    const row = async (name: string) => within((await screen.findByText(name)).closest("li") ?? document.body);
+    expect((await row("lyra")).getByText(/Update failed/)).toBeInTheDocument();
+    expect((await row("lyra")).getByText("E: broken")).toBeInTheDocument();
+    expect((await row("mira")).getByText(/more may be waiting/)).toBeInTheDocument();
+    expect((await row("mira")).queryByText("Nothing waiting")).toBeNull();
+    expect((await row("perseus")).getByRole("button", { name: "Try the update of perseus again" })).toBeInTheDocument();
+    expect((await row("sirius")).getByText(/Could not check: no apt/)).toBeInTheDocument();
+    expect((await row("norma")).getByText("Not checked: it is not answering.")).toBeInTheDocument();
+    expect((await row("vega")).queryByRole("button")).toBeNull();
+  });
+
+  it("says why a waiting update does not start", async () => {
+    show([
+      pi("perseus", {
+        blocked: { reason: "perseus does not accept updates from Overwatch.", oldDaemon: false },
+        job: { state: "waiting", at, log: "" },
+      }),
+    ]);
+    expect(await screen.findByText(/does not accept updates/)).toBeInTheDocument();
+  });
+
+  it("lets a waiting update be taken back, not one that runs", async () => {
+    const calls = show([
+      pi("lyra", { check: waiting(1), job: { state: "running", at, log: "" } }),
+      pi("perseus", { ...off, job: { state: "waiting", at, log: "" } }),
+    ]);
+    expect(await screen.findByText(/Installing updates, started/)).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Take back the update of perseus" }));
+    expect(calls).toMatchObject([{ url: "/api/cluster/updates/perseus/cancel" }]);
   });
 });

@@ -6,6 +6,8 @@ import {
   AgentQueueSample,
   ContainersSample,
   ExecutorCatalogSample,
+  GuestUpdatesSample,
+  SecuritySample,
   HostInfo,
   HostRole,
   LlmThreadsSample,
@@ -21,6 +23,7 @@ import {
   type HostSummary,
 } from "@overwatch/protocol";
 import type { Db } from "../../db/client.ts";
+import { readRow, readSnapshot } from "../store.ts";
 import { daemonSections, hostTokens, hosts, ignoredVolumes, metricSamples } from "../../db/schema.ts";
 import { Json, parseJson } from "../../json.ts";
 import { compareSemver, targetFor, type ReleaseStore } from "../../releases.ts";
@@ -115,6 +118,13 @@ export function readSection<T extends z.ZodType>(db: Db, hostId: string, name: s
   return row ? parseJson(row.data, schema) : null;
 }
 
+/**
+ * A mounted macOS installer image: always full, never a problem.
+ * shortcut: told by place and size, until the daemon reports read-only volumes.
+ */
+export const isDiskImage = (d: { mount: string; totalBytes: number }): boolean =>
+  d.mount.startsWith("/Volumes/") && d.totalBytes < 5e9;
+
 /** Mount points of this host that the owner chose to ignore. */
 export function ignoredMounts(db: Db, hostId: string): Set<string> {
   const prefix = volumeKey.host(hostId, "");
@@ -157,6 +167,8 @@ export function allSections(db: Db, hostId: string) {
     tailscale: sec("tailscale", TailscaleSample),
     containers: sec("containers", ContainersSample),
     executorCatalog: sec("executorCatalog", ExecutorCatalogSample),
+    guestUpdates: sec("guestUpdates", GuestUpdatesSample),
+    security: sec("security", SecuritySample),
   };
 }
 
@@ -173,6 +185,8 @@ export const emptySections = (): ReturnType<typeof allSections> => ({
   tailscale: null,
   containers: null,
   executorCatalog: null,
+  guestUpdates: null,
+  security: null,
 });
 
 export function toSummary(
@@ -181,10 +195,14 @@ export function toSummary(
   now: Date,
   releases?: Pick<ReleaseStore, "latestFor">,
   peaks?: HostSummary["peaks"],
+  asleep: ReadonlySet<string> = new Set(),
 ): HostSummary {
   const sys = sections.system?.ok ? sections.system : null;
   const gpu = gpuSummary(sys?.gpus);
-  const diskPercents = sys?.disks.filter((d) => d.totalBytes > 0).map((d) => (d.usedBytes / d.totalBytes) * 100) ?? [];
+  const fullest = (sys?.disks ?? [])
+    .filter((d) => d.totalBytes > 0 && !isDiskImage(d))
+    .map((d) => ({ mount: d.mount, percent: (d.usedBytes / d.totalBytes) * 100 }))
+    .toSorted((a, b) => b.percent - a.percent)[0];
   const info = sections.host;
   const latest = info && releases ? releases.latestFor(targetFor(info.os, info.arch)) : null;
   const version = info?.daemonVersion ?? null;
@@ -193,6 +211,9 @@ export function toSummary(
     row.updateRequestedAt !== null &&
     now.getTime() - row.updateRequestedAt.getTime() < UPDATE_REQUEST_TTL_MS &&
     row.updateRequestedFrom === version;
+  const online =
+    row.lastSeenAt !== null &&
+    now.getTime() - row.lastSeenAt.getTime() < silentAfterMs(sections.host?.reportIntervalSec);
   return {
     id: row.id,
     name: row.name,
@@ -205,19 +226,39 @@ export function toSummary(
     executor: row.executor,
     createdAt: row.createdAt.toISOString(),
     lastSeenAt: row.lastSeenAt?.toISOString() ?? null,
-    online:
-      row.lastSeenAt !== null &&
-      now.getTime() - row.lastSeenAt.getTime() < silentAfterMs(sections.host?.reportIntervalSec),
+    online,
+    asleep: !online && [row.name, sections.host?.hostname].some((n) => n !== undefined && asleep.has(shortName(n))),
     info: sections.host,
     cpuPercent: sys?.cpuPercent ?? null,
     memUsedBytes: sys?.memUsedBytes ?? null,
     memTotalBytes: sections.host?.memTotalBytes ?? null,
-    diskMaxPercent: diskPercents.length > 0 ? Math.max(...diskPercents) : null,
+    diskMaxPercent: fullest?.percent ?? null,
+    diskMaxMount: fullest?.mount ?? null,
     gpuPercent: gpu.util,
     gpuMemPercent: gpu.mem,
     peaks: peaks ?? { cpu: null, mem: null, gpu: null },
     piThrottled: sys?.piThrottled ?? null,
   };
+}
+
+export const shortName = (s: string) => s.toLowerCase().split(".")[0] ?? "";
+
+const CLUSTER_FRESH_MS = 10 * 60_000;
+
+/**
+ * Nodes the cluster took out of service and that are off now. An upgrade does the same for a moment, and a node that breaks in
+ * one is trouble; so is anything while the cluster gives no current answer.
+ */
+function asleepNodes(db: Db, now: Date): ReadonlySet<string> {
+  const row = readRow(db, "k3s");
+  if (row?.status !== "ok" || !row.lastPollAt || now.getTime() - row.lastPollAt.getTime() > CLUSTER_FRESH_MS)
+    return new Set();
+  const snap = readSnapshot(db, "k3s");
+  if (snap?.id !== "k3s") return new Set();
+  const upgrading = new Set((snap.data.upgradePlans ?? []).flatMap((p) => p.applying));
+  return new Set(
+    snap.data.nodes.filter((n) => n.cordoned && !n.ready && !upgrading.has(n.name)).map((n) => shortName(n.name)),
+  );
 }
 
 export function listHosts(
@@ -228,6 +269,7 @@ export function listHosts(
   opts: { peaks?: boolean } = {},
 ): { row: HostRow; sections: ReturnType<typeof allSections>; summary: HostSummary }[] {
   const peaks = opts.peaks ? peaks24h(db, now) : new Map<string, HostSummary["peaks"]>();
+  const asleep = asleepNodes(db, now);
   return db
     .select()
     .from(hosts)
@@ -235,7 +277,7 @@ export function listHosts(
     .all()
     .map((row) => {
       const sections = allSections(db, row.id);
-      return { row, sections, summary: toSummary(row, sections, now, releases, peaks.get(row.id)) };
+      return { row, sections, summary: toSummary(row, sections, now, releases, peaks.get(row.id), asleep) };
     });
 }
 
@@ -313,7 +355,7 @@ export function hostDetail(
   if (!row) return null;
   const s = allSections(db, id);
   return {
-    host: toSummary(row, s, now, releases, peaks24h(db, now, [row.id]).get(row.id)),
+    host: toSummary(row, s, now, releases, peaks24h(db, now, [row.id]).get(row.id), asleepNodes(db, now)),
     genericSections: genericSections(db, id),
     system: s.system,
     ignoredDisks: s.ignoredDisks,

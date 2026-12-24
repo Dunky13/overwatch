@@ -1,16 +1,21 @@
-import { useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import type { AttentionItem, IntegrationStatus, Severity } from "@overwatch/protocol";
-import { GroupedBars, HostLegend } from "../charts.tsx";
-import { Icon, type IconName } from "../icons.tsx";
-import { useForgesData, useK3sData, useOpnsenseData, useProxmoxData, useTailscaleData } from "../integrations.ts";
-import { InlineProgress, Kpi, KpiRow, Ring, SegMeter } from "../kpi.tsx";
-import { RecentWork } from "../recent.tsx";
-import { UNIT_FORMAT } from "../metricChart.tsx";
+import type { AttentionItem, Overview, Severity } from "@overwatch/protocol";
+import { Icon } from "../icons.tsx";
+import {
+  gatewayUp,
+  restingNodes,
+  useForgesData,
+  useK3sData,
+  useOpnsenseData,
+  useProxmoxData,
+} from "../integrations.ts";
+import { Kpi, KpiRow, Ring, SegMeter } from "../kpi.tsx";
+import { plural } from "../format.ts";
+import { FIXABLE, FixRow } from "../fixRow.tsx";
+import { WhatsGoingOn } from "../goingOn.tsx";
 import { DiscoveredStrip } from "../onboarding.tsx";
-import { relTime } from "../format.ts";
 import { useHosts, useOverview } from "../queries.ts";
-import { bucketByHost } from "../series.ts";
 import {
   agentCommand,
   agentPrompt,
@@ -21,7 +26,6 @@ import {
   type AgentLocation,
 } from "../agentPrompt.ts";
 import { Async, CopyButton, Empty, PageHeader, Section } from "../ui.tsx";
-import { HOUR, useHostSeries } from "../useSeries.ts";
 
 const RANK: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };
 const SEV_GLYPH: Record<Severity, string> = { critical: "■", warn: "▲", info: "◆" };
@@ -34,16 +38,6 @@ const SOURCE_LABEL: Record<AttentionItem["source"]["type"], string> = {
   guest: "Guest",
   repo: "Repo",
 };
-const SOURCE_ICON: Record<AttentionItem["source"]["type"], IconName> = {
-  host: "host",
-  project: "folder",
-  integration: "cloud",
-  thread: "thread",
-  job: "queue",
-  guest: "chip",
-  repo: "git",
-};
-
 // Server order is kept within a severity (it is already ranked); severity is the primary key.
 export const rankAttention = (items: AttentionItem[]): AttentionItem[] =>
   items
@@ -51,38 +45,128 @@ export const rankAttention = (items: AttentionItem[]): AttentionItem[] =>
     .toSorted((a, b) => RANK[a.it.severity] - RANK[b.it.severity] || a.i - b.i)
     .map((x) => x.it);
 
-// Enough to sit beside the fleet chart; the rest is one click away.
-const ATTN_SHOWN = 8;
+// Counted per project where the page behind it does. Loose ends in code, old daemons and silent machines come by the dozen, so each kind is one row that opens the page listing them.
+const TOGETHER: Record<string, { title: (items: number, subjects: number) => string; href: string }> = {
+  uncommitted: {
+    title: (_, n) => `${n} ${n === 1 ? "project has" : "projects have"} uncommitted work older than 3 days`,
+    href: "/projects?filter=dirty",
+  },
+  unpushed: { title: (n) => `${n} projects have branches that were never pushed`, href: "/projects?filter=unpushed" },
+  "no-remote": { title: (n) => `${n} projects have no remote`, href: "/projects?filter=no-remote" },
+  "daemon-outdated": { title: (n) => `${n} machines run an old Overwatch daemon`, href: "/hosts" },
+  "host-silent": { title: (n) => `${n} machines stopped reporting`, href: "/hosts" },
+  "k3s-node-not-ready": { title: (n) => `${n} cluster nodes do not respond`, href: "/cluster" },
+  "agent-job-failed": { title: (n) => `${n} agent jobs failed in the last day`, href: "/queue" },
+};
+const NAMED = 3;
+// The project or job a title is about: "app: 2 branch(es) never pushed" -> "app".
+const subject = (title: string) =>
+  title
+    .replace(/^(Agent job failed: |k3s node )/, "")
+    .split(/: | \(copy | has no remote| stopped reporting| is not ready/)[0] ?? title;
 
-// One line per item: severity glyph, source icon, short sentence, chevron. Detail lives in the tooltip.
-export function AttentionList({ items }: { items: AttentionItem[] }) {
+export function together(items: AttentionItem[]): AttentionItem[] {
+  return items.flatMap((it) => {
+    const row = TOGETHER[it.kind];
+    const same = items.filter((i) => i.kind === it.kind);
+    if (!row || same.length < 2) return [it];
+    if (same[0] !== it) return [];
+    const names = [...new Set(same.map((s) => subject(s.title)))];
+    const more = names.length - NAMED;
+    return [
+      {
+        ...it,
+        id: `all:${it.kind}`,
+        severity: rankAttention(same)[0]?.severity ?? it.severity,
+        title: row.title(same.length, names.length),
+        detail: `${names.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
+        source: { ...it.source, href: row.href },
+      },
+    ];
+  });
+}
+
+// Enough to sit beside the fleet chart; the rest is one click away.
+
+// What runs and what just finished stands right under it.
+const ATTN_SHOWN = 5;
+
+// What is wrong and, under it, the detail: a tooltip would hide that from touch screens.
+// On a project's own page its items stay apart, and do not link back to that page.
+export function AttentionList({
+  items,
+  action,
+  onProject = false,
+}: {
+  items: AttentionItem[];
+  action?: ReactNode;
+  onProject?: boolean;
+}) {
   const [all, setAll] = useState(false);
   if (items.length === 0) return <Empty title="Nothing needs you right now" />;
-  const ranked = rankAttention(items);
-  const hidden = ranked.length - ATTN_SHOWN;
+  const ranked = rankAttention(onProject ? items : together(items));
+  // What has its button here is not folded away, however small it is.
+  const rest = ranked.slice(ATTN_SHOWN).filter((i) => !FIXABLE.has(i.id));
+  const notes = rest.filter((i) => i.severity === "info").length;
+  const more = [rest.length - notes ? `${rest.length - notes} more` : null, notes ? plural(notes, "note") : null]
+    .filter((x) => x !== null)
+    .join(" and ");
   return (
     <>
       <ol className="attn-list" aria-label="Items needing attention, most urgent first">
-        {(all ? ranked : ranked.slice(0, ATTN_SHOWN)).map((it) => (
-          <li key={it.id}>
-            <Link to={it.source.href} className={`attn-row sev-${it.severity}`} title={it.detail}>
+        {(all ? ranked : ranked.filter((i) => !rest.includes(i))).map((it) => {
+          // `now` takes the place of the detail while something is being done about it.
+          const inner = (now?: ReactNode) => (
+            <>
               <span className="attn-sev" aria-hidden="true">
                 {SEV_GLYPH[it.severity]}
               </span>
               <span className="sr-only">{SEV_LABEL[it.severity]}</span>
-              <Icon name={SOURCE_ICON[it.source.type]} size={14} />
-              <span className="sr-only">{SOURCE_LABEL[it.source.type]}</span>
-              <span className="attn-text">{it.title}</span>
-              <Icon name="chevron" size={12} />
-            </Link>
-          </li>
-        ))}
+              <span className="attn-text">
+                <strong>{it.title}</strong>
+                <span className="muted small">
+                  <span className="sr-only">{SOURCE_LABEL[it.source.type]}: </span>
+                  {now ?? it.detail}
+                </span>
+              </span>
+            </>
+          );
+          if (FIXABLE.has(it.id))
+            return (
+              <li key={it.id}>
+                <FixRow
+                  id={it.id}
+                  row={(now, linkOnly) => (
+                    <Link to={it.source.href} className={`attn-row sev-${it.severity}`}>
+                      {inner(now)}
+                      {linkOnly ? <Icon name="chevron" size={12} /> : null}
+                    </Link>
+                  )}
+                />
+              </li>
+            );
+          return (
+            <li key={it.id}>
+              {onProject && it.source.href.startsWith("/projects?") ? (
+                <div className={`attn-row sev-${it.severity}`}>{inner()}</div>
+              ) : (
+                <Link to={it.source.href} className={`attn-row sev-${it.severity}`}>
+                  {inner()}
+                  <Icon name="chevron" size={12} />
+                </Link>
+              )}
+            </li>
+          );
+        })}
       </ol>
-      {hidden > 0 ? (
-        <button type="button" className="linkish attn-more" aria-expanded={all} onClick={() => setAll(!all)}>
-          {all ? "Show fewer" : `Show ${hidden} more`}
-        </button>
-      ) : null}
+      <div className="home-more">
+        {rest.length > 0 ? (
+          <button type="button" className="linkish attn-more" aria-expanded={all} onClick={() => setAll(!all)}>
+            {all ? "Show fewer" : `Show ${more}`}
+          </button>
+        ) : null}
+        {action}
+      </div>
     </>
   );
 }
@@ -90,15 +174,28 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 // What the owner typed, with the place and picks it was written for, so live updates cannot shift it underneath.
 type PromptEdit = { text: string; where: AgentLocation; picks: string };
 
-export function FixWithAgent({ items, id }: { items: AttentionItem[]; id?: string }) {
+const MANY = 10;
+
+export function FixWithAgent({
+  items,
+  id,
+  silent = silentHosts(items),
+}: {
+  items: AttentionItem[];
+  id?: string;
+  silent?: ReadonlySet<string>;
+}) {
   // null follows the live list, so new items are picked; any tick freezes the picks to an explicit set.
-  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
+  // A long list starts empty: one prompt with a hundred problems helps nobody. Decided once, so live updates never flip it.
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(() =>
+    forAgent(items).length > MANY ? new Set() : null,
+  );
   const [edit, setEdit] = useState<PromptEdit | null>(null);
   const cmdId = useId();
   const ranked = rankAttention(forAgent(items));
   const chosen = picked ? ranked.filter((it) => picked.has(it.id)) : ranked;
   const picks = chosen.map((it) => it.id).join("\n");
-  const where = edit?.where ?? commonLocation(chosen, silentHosts(items));
+  const where = edit?.where ?? commonLocation(chosen, silent);
   const prompt = edit?.text ?? agentPrompt(chosen, window.location.origin);
   const command = agentCommand(prompt, where.path);
   const toggle = (itemId: string) => {
@@ -107,6 +204,10 @@ export function FixWithAgent({ items, id }: { items: AttentionItem[]; id?: strin
     else next.add(itemId);
     setPicked(next);
   };
+  // It opens below the list, which on a phone is off the screen.
+  useEffect(() => {
+    if (id) document.getElementById(id)?.scrollIntoView({ block: "start" });
+  }, [id]);
   return (
     <Section
       id={id}
@@ -116,7 +217,7 @@ export function FixWithAgent({ items, id }: { items: AttentionItem[]; id?: strin
           <button
             type="button"
             className="linkish fix-link"
-            onClick={() => setPicked(chosen.length === ranked.length ? new Set() : null)}
+            onClick={() => setPicked(new Set(chosen.length === ranked.length ? [] : ranked.map((it) => it.id)))}
           >
             {chosen.length === ranked.length ? "Pick none" : "Pick all"}
           </button>
@@ -187,366 +288,206 @@ export function FixWithAgent({ items, id }: { items: AttentionItem[]; id?: strin
   );
 }
 
-type Metric = "host.cpu" | "host.mem" | "host.net.rx";
-const METRICS: { id: Metric; label: string }[] = [
-  { id: "host.cpu", label: "CPU" },
-  { id: "host.mem", label: "Memory" },
-  { id: "host.net.rx", label: "Network in" },
-];
-
-function FleetChart() {
-  const hosts = useHosts();
-  const [metric, setMetric] = useState<Metric>("host.cpu");
-  const list = useMemo(() => (hosts.data?.hosts ?? []).map((h) => ({ id: h.id, name: h.name })), [hosts.data]);
-  const series = useHostSeries(metric, list, HOUR);
-  const unit = metric === "host.net.rx" ? "bytesPerSec" : "percent";
-  const groups = useMemo(
-    () =>
-      bucketByHost(series, Date.now(), 5 * 60_000, 12).map((b) => ({
-        key: b.key,
-        label: new Date(b.t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        values: b.values,
-      })),
-    [series],
-  );
-  const max = unit === "percent" ? 100 : Math.max(1024, ...groups.flatMap((g) => g.values.map((v) => v.v ?? 0)));
-  const latest = (name: string) =>
-    groups
-      .toReversed()
-      .flatMap((g) => g.values)
-      .find((v) => v.name === name && v.v !== null)?.v ?? null;
+/** What needs you, with the way to hand it to an agent. */
+export function Attention({
+  items,
+  onProject,
+  silent,
+}: {
+  items: AttentionItem[];
+  onProject?: boolean;
+  silent?: ReadonlySet<string>;
+}) {
+  const [fixing, setFixing] = useState(false);
   return (
-    <section className="hero" aria-labelledby="hero-t">
-      <div className="hero-head">
-        <h2 id="hero-t">Fleet, last hour</h2>
-        <div className="seg" role="group" aria-label="Metric">
-          {METRICS.map((m) => (
-            <button key={m.id} type="button" aria-pressed={metric === m.id} onClick={() => setMetric(m.id)}>
-              {m.label}
+    <section aria-label="Needs attention">
+      <AttentionList
+        items={items}
+        onProject={onProject}
+        action={
+          fixing || forAgent(items).length > 0 ? (
+            <button
+              type="button"
+              className="btn"
+              aria-expanded={fixing}
+              aria-controls="fix-agent"
+              onClick={() => setFixing(!fixing)}
+            >
+              <Icon name="bolt" size={12} /> Fix with agent
             </button>
-          ))}
-        </div>
-      </div>
-      {list.length === 0 ? (
-        <Empty title="No hosts reporting yet" />
-      ) : (
-        <>
-          <ul className="hero-now">
-            {list.map((h) => (
-              <li key={h.id}>
-                <HostLegend hosts={[h.name]} />
-                <b className="mono">{latest(h.name) === null ? "n/a" : UNIT_FORMAT[unit](latest(h.name) ?? 0)}</b>
-              </li>
-            ))}
-          </ul>
-          <GroupedBars
-            groups={groups}
-            hosts={list.map((h) => h.name)}
-            format={UNIT_FORMAT[unit]}
-            max={max}
-            label={`${METRICS.find((m) => m.id === metric)?.label ?? ""} per host, 5 minute buckets`}
-          />
-        </>
-      )}
+          ) : null
+        }
+      />
+      {fixing ? <FixWithAgent id="fix-agent" items={items} silent={silent} /> : null}
     </section>
   );
 }
 
-function ServiceRow({
-  icon,
-  name,
-  status,
-  value,
-  unit,
-  link,
-  linkTo,
-  age,
-  to,
-}: {
-  icon: IconName;
-  name: string;
-  status: IntegrationStatus | null;
-  value: ReactNode;
-  unit: string;
-  link: string;
-  linkTo: string;
-  age: string | null;
-  to: string;
-}) {
-  const state = status?.status ?? "not-configured";
-  return (
-    <li className="service">
-      <Link to={to} className="service-main">
-        <span className="service-name">
-          <Icon name={icon} size={15} />
-          {name}
-        </span>
-        <span className={`service-status st-${state}`}>
-          <i aria-hidden="true" />
-          {state === "ok" ? "Ready" : state === "error" ? "Error" : "Not configured"}
-        </span>
-        <span className="service-num">
-          {state === "not-configured" ? null : (
-            <>
-              <b>{value}</b> <span className="muted">{unit}</span>
-            </>
-          )}
-        </span>
-      </Link>
-      <Link to={linkTo} className="service-link">
-        {link}
-      </Link>
-      <span className="service-age muted">{age ?? ""}</span>
-    </li>
-  );
+/** The state of everything in one sentence. */
+export function headline(items: AttentionItem[]): string {
+  const n = (sev: Severity) => items.filter((i) => i.severity === sev).length;
+  const urgent = n("critical");
+  const look = n("warn");
+  if (urgent) return `${plural(urgent, "urgent problem")}${look ? `, ${look} more to look at` : ""}`;
+  if (look) return `${plural(look, "thing")} to look at, nothing urgent`;
+  return items.length ? "All good, with a few notes" : "All good";
 }
 
-function Services({ integrations }: { integrations: IntegrationStatus[] }) {
+// The rest of the picture: one tile per part you have, each opening its page.
+function Tiles({ o }: { o: Overview }) {
+  const s = o.summary;
   const pve = useProxmoxData();
   const opn = useOpnsenseData();
-  const forges = useForgesData();
   const k3s = useK3sData();
-  const ts = useTailscaleData();
-  const st = (id: IntegrationStatus["id"]) => integrations.find((i) => i.id === id) ?? null;
-  const age = (id: IntegrationStatus["id"]) => (st(id)?.lastPollAt ? relTime(st(id)?.lastPollAt) : null);
-  const guestsRunning = pve.data?.guests.filter((g) => !g.template && g.status === "running").length ?? "—";
+  const forges = useForgesData();
+  const worst = s.fullestDisk;
+  const used = worst?.percent ?? 0;
+  // Machines that were switched off on purpose are not missing.
+  const awake = s.hostsTotal - s.hostsAsleep;
+  const diskTone = used >= 90 ? "bad" : used >= 85 ? "warn" : "ok";
+  const guests = pve.data?.guests.filter((g) => !g.template);
+  const running = guests?.filter((g) => g.status === "running").length ?? 0;
   const gw = opn.data?.gateways[0];
-  const failing =
-    forges.data?.forges.flatMap((f) => f.repos).filter((r) => r.defaultBranchCi === "failure").length ?? "—";
+  const nodes = k3s.data?.nodes;
+  // The last good reading stays while a source cannot be reached; the number must not pass for current.
+  const old = (name: string, i: { status: { status: string } | null }) =>
+    i.status?.status === "error" ? `${name} unreachable, last reading` : null;
+  const pveOld = old("Proxmox", pve);
+  const opnOld = old("OPNsense", opn);
+  const k3sOld = old("Cluster", k3s);
+  const failedForges = forges.data?.forges.filter((f) => f.error).map((f) => f.name) ?? [];
+  const forgesOld = failedForges.length > 0 ? `${failedForges.join(", ")} not read` : old("Forges", forges);
+  const ready = nodes?.filter((n) => n.ready).length ?? 0;
+  const resting = restingNodes(nodes ?? [], useHosts().data?.hosts ?? []).size;
+  const expected = (nodes?.length ?? 0) - resting;
   return (
-    <ul className="services">
-      <ServiceRow
-        icon="chip"
-        name="Proxmox"
-        status={st("proxmox")}
-        value={guestsRunning}
-        unit="guests running"
-        link="Guests"
-        linkTo="/homelab"
-        age={age("proxmox")}
-        to="/homelab"
-      />
-      <ServiceRow
-        icon="globe"
-        name="OPNsense"
-        status={st("opnsense")}
-        value={gw?.delayMs != null ? gw.delayMs.toFixed(1) : "—"}
-        unit="ms gateway"
-        link="Gateways"
-        linkTo="/homelab"
-        age={age("opnsense")}
-        to="/homelab"
-      />
-      <ServiceRow
-        icon="git"
-        name="Forges"
-        status={st("forges")}
-        value={failing}
-        unit="failing CI"
-        link="Repos"
-        linkTo="/dev"
-        age={age("forges")}
-        to="/dev"
-      />
-      <ServiceRow
-        icon="queue"
-        name="k3s"
-        status={st("k3s")}
-        value={k3s.data ? `${k3s.data.nodes.filter((n) => n.ready).length}/${k3s.data.nodes.length}` : "—"}
-        unit="nodes ready"
-        link="Cluster"
-        linkTo="/cluster"
-        age={age("k3s")}
-        to="/cluster"
-      />
-      <ServiceRow
-        icon="cloud"
-        name="Tailscale"
-        status={st("tailscale")}
-        value={ts.data ? ts.data.devices.filter((d) => d.online).length : "—"}
-        unit="online"
-        link="Devices"
-        linkTo="/homelab"
-        age={age("tailscale")}
-        to="/homelab"
-      />
-      <ServiceRow
+    <KpiRow label="Everything else">
+      <Kpi
         icon="host"
-        name="Host daemons"
-        status={st("daemons")}
-        value={integrations.length ? "" : "—"}
-        unit=""
-        link="Hosts"
-        linkTo="/hosts"
-        age={age("daemons")}
+        label="Machines online"
+        value={s.hostsOnline}
+        unit={`/ ${awake}`}
+        caption={s.hostsAsleep > 0 ? `${s.hostsAsleep} switched off on purpose` : undefined}
         to="/hosts"
+        tone={s.hostsOnline < awake ? "warn" : undefined}
+        glyph={
+          <SegMeter
+            lit={s.hostsOnline}
+            total={awake}
+            label={`${s.hostsOnline} of ${awake} machines online`}
+            tone={s.hostsOnline < awake ? "warn" : "ok"}
+          />
+        }
       />
-    </ul>
+      {guests ? (
+        <Kpi
+          icon="chip"
+          label="Containers running"
+          value={running}
+          unit={`/ ${guests.length}`}
+          caption={pveOld ?? undefined}
+          tone={pveOld ? "warn" : undefined}
+          to="/homelab"
+          glyph={
+            <Ring fraction={running / Math.max(1, guests.length)} label={`${running} of ${guests.length} running`} />
+          }
+        />
+      ) : null}
+      <Kpi
+        icon="disk"
+        label="Fullest disk"
+        value={worst ? `${used.toFixed(0)}%` : "—"}
+        unit={worst ? "used" : undefined}
+        caption={worst?.name ?? "no data"}
+        to="/storage"
+        tone={diskTone === "ok" ? undefined : diskTone}
+        glyph={<Ring fraction={used / 100} tone={diskTone} label={`${used.toFixed(0)} percent used`} />}
+      />
+      {gw ? (
+        <Kpi
+          icon="globe"
+          label="Internet"
+          value={gw.delayMs === null ? "—" : gw.delayMs.toFixed(1)}
+          unit="ms"
+          caption={[gatewayUp(gw.status) && opnOld ? null : gw.status, opnOld].filter(Boolean).join(", ")}
+          tone={gatewayUp(gw.status) ? (opnOld ? "warn" : undefined) : "bad"}
+          to="/homelab#network"
+        />
+      ) : null}
+      {nodes ? (
+        <Kpi
+          icon="queue"
+          label="Cluster nodes ready"
+          value={ready}
+          unit={`/ ${expected}`}
+          to="/cluster"
+          caption={k3sOld ?? (resting > 0 ? `${resting} switched off on purpose` : undefined)}
+          tone={ready < expected ? "bad" : k3sOld ? "warn" : undefined}
+          glyph={
+            <SegMeter
+              lit={ready}
+              total={expected}
+              label={`${ready} of ${expected} nodes ready`}
+              tone={ready < expected ? "bad" : "ok"}
+            />
+          }
+        />
+      ) : null}
+      <Kpi
+        icon="queue"
+        label="Agent jobs"
+        value={s.queueRunning}
+        unit="running"
+        caption={`${s.queueWaiting} waiting`}
+        to="/queue"
+      />
+      {forges.data ? (
+        <Kpi
+          icon="ci"
+          label="Failing CI"
+          value={s.failingCi}
+          caption={forgesOld ?? plural(s.openPrs, "open pull request")}
+          to="/dev"
+          tone={s.failingCi ? "bad" : forgesOld ? "warn" : undefined}
+        />
+      ) : null}
+      <Kpi
+        icon="folder"
+        label="Uncommitted work"
+        value={s.projectsDirty}
+        unit={`/ ${s.projectsTotal}`}
+        caption="projects"
+        to="/projects?filter=dirty"
+      />
+    </KpiRow>
   );
 }
 
 export function OverviewPage() {
   const q = useOverview();
-  const hosts = useHosts();
-  const k3s = useK3sData();
-  const pve = useProxmoxData();
-  const forges = useForgesData();
-  const [fixing, setFixing] = useState(false);
   return (
-    <>
-      <PageHeader title="Fleet overview" />
-      <Async q={q} label="Loading overview">
-        {(o) => {
-          const s = o.summary;
-          const worst = (hosts.data?.hosts ?? [])
-            .filter((h) => h.diskMaxPercent !== null)
-            .toSorted((a, b) => (b.diskMaxPercent ?? 0) - (a.diskMaxPercent ?? 0))[0];
-          const usedPct = worst?.diskMaxPercent ?? 0;
-          const diskTone = usedPct >= 90 ? "bad" : usedPct >= 80 ? "warn" : "ok";
-          const jobs = s.queueRunning + s.queueWaiting;
-          const nodes = k3s.data?.nodes;
-          const guests = pve.data?.guests.filter((g) => !g.template);
-          return (
-            <>
-              {o.dryRun ? (
-                <p className="dryrun-note" role="note">
-                  <Icon name="bolt" size={12} /> Dry-run: actions are planned, never sent.
-                </p>
-              ) : null}
-              <DiscoveredStrip />
-              <KpiRow label="Fleet summary">
-                <Kpi
-                  icon="host"
-                  label="Hosts"
-                  value={s.hostsOnline}
-                  unit={`/ ${s.hostsTotal}`}
-                  caption="reporting now"
-                  to="/hosts"
-                  tone={s.hostsOnline < s.hostsTotal ? "warn" : undefined}
-                  glyph={
-                    <SegMeter
-                      lit={s.hostsOnline}
-                      total={s.hostsTotal}
-                      label={`${s.hostsOnline} of ${s.hostsTotal} hosts reporting`}
-                      tone={s.hostsOnline < s.hostsTotal ? "warn" : "ok"}
-                    />
-                  }
-                />
-                <Kpi
-                  icon="queue"
-                  label="Agent jobs"
-                  value={s.queueRunning}
-                  unit="running"
-                  caption={`${s.queueWaiting} queued`}
-                  to="/queue"
-                  glyph={
-                    <SegMeter
-                      lit={s.queueRunning}
-                      total={Math.max(jobs, 1)}
-                      label={`${s.queueRunning} running, ${s.queueWaiting} queued`}
-                    />
-                  }
-                />
-                <Kpi
-                  icon="disk"
-                  label="Worst disk free"
-                  value={worst ? `${(100 - usedPct).toFixed(0)}%` : "—"}
-                  caption={worst ? `${worst.name}` : "no data"}
-                  to="/storage"
-                  tone={diskTone === "ok" ? undefined : diskTone}
-                  glyph={
-                    <Ring
-                      fraction={usedPct / 100}
-                      tone={diskTone}
-                      label={`${usedPct.toFixed(0)} percent used on the fullest disk`}
-                    />
-                  }
-                />
-                <Kpi
-                  icon="folder"
-                  label="Dirty projects"
-                  value={s.projectsDirty}
-                  unit={`/ ${s.projectsTotal}`}
-                  caption="uncommitted work"
-                  to="/projects?filter=dirty"
-                  glyph={
-                    <Ring
-                      fraction={s.projectsTotal ? s.projectsDirty / s.projectsTotal : 0}
-                      tone={s.projectsDirty ? "warn" : "ok"}
-                      label={`${s.projectsDirty} of ${s.projectsTotal} projects dirty`}
-                    />
-                  }
-                />
-              </KpiRow>
-              <div className="split">
-                <FleetChart />
-                <section className="side" aria-labelledby="att-t">
-                  <div className="hero-head">
-                    <h2 id="att-t">Needs attention</h2>
-                    <span className="count" aria-label={`${o.attention.length} items`}>
-                      {o.attention.length}
-                    </span>
-                    {fixing || forAgent(o.attention).length > 0 ? (
-                      <button
-                        type="button"
-                        className="btn btn-quiet attn-fix"
-                        aria-expanded={fixing}
-                        aria-controls="fix-agent"
-                        onClick={() => setFixing(!fixing)}
-                      >
-                        <Icon name="bolt" size={12} /> Fix with agent
-                      </button>
-                    ) : null}
-                  </div>
-                  <AttentionList items={o.attention} />
-                </section>
-              </div>
-              {fixing ? <FixWithAgent id="fix-agent" items={o.attention} /> : null}
-              <Section title="Recent work">
-                <RecentWork limit={8} strip />
-              </Section>
-              <div className="progress-rows">
-                <InlineProgress
-                  icon="queue"
-                  label="Cluster"
-                  fraction={nodes && nodes.length ? nodes.filter((n) => n.ready).length / nodes.length : 0}
-                  text={
-                    nodes ? `${nodes.filter((n) => n.ready).length} / ${nodes.length} nodes ready` : "Not configured"
-                  }
-                  to="/cluster"
-                  tone={nodes?.some((n) => !n.ready) ? "bad" : "ok"}
-                />
-                <InlineProgress
-                  icon="chip"
-                  label="Proxmox"
-                  fraction={
-                    guests && guests.length ? guests.filter((g) => g.status === "running").length / guests.length : 0
-                  }
-                  text={
-                    guests
-                      ? `${guests.filter((g) => g.status === "running").length} / ${guests.length} guests running`
-                      : "Not configured"
-                  }
-                  to="/homelab"
-                />
-                <InlineProgress
-                  icon="ci"
-                  label="CI"
-                  fraction={
-                    forges.data ? 1 - s.failingCi / Math.max(1, forges.data.forges.flatMap((f) => f.repos).length) : 0
-                  }
-                  text={forges.data ? `${s.failingCi} failing, ${s.openPrs} open PRs` : "Not configured"}
-                  to="/dev"
-                  tone={s.failingCi ? "bad" : "ok"}
-                />
-              </div>
-              <Section title="Services">
-                <Services integrations={o.integrations} />
-              </Section>
-            </>
-          );
-        }}
-      </Async>
-    </>
+    <Async q={q} label="Loading overview">
+      {(o) => (
+        <>
+          <PageHeader title={headline(together(o.attention))} />
+          {o.dryRun ? (
+            <p className="dryrun-note" role="note">
+              <Icon name="bolt" size={12} /> Practice mode (dry-run): actions show what they would do, nothing is
+              changed.
+            </p>
+          ) : null}
+          <DiscoveredStrip />
+          <div className="home">
+            <div>
+              <Attention items={o.attention} />
+              <WhatsGoingOn />
+            </div>
+            <section aria-label="Everything else" className="home-tiles">
+              <Tiles o={o} />
+            </section>
+          </div>
+        </>
+      )}
+    </Async>
   );
 }

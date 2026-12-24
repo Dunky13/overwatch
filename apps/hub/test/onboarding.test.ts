@@ -310,8 +310,8 @@ describe("not monitored", () => {
       { ip: "10.100.50.50", mac: "aa:bb:cc:00:00:01", hostname: "vega.local.example.net", state: "0" },
       { ip: "10.100.50.51", mac: "aa:bb:cc:00:00:02", hostname: "pi-shed", state: "0" },
       { ip: "10.100.1.9", mac: "aa:bb:cc:00:00:03", hostname: null, state: "0" },
-      { ip: "10.100.80.20", mac: "aa:bb:cc:00:00:20", hostname: "authentik", state: "0" }, // name match only
-      { ip: "10.100.80.28", mac: "02:AB:CD:00:06:28", hostname: "pdf-tools", state: "0" },
+      { ip: "10.100.6.20", mac: "aa:bb:cc:00:00:20", hostname: "authentik", state: "0" }, // name match only
+      { ip: "10.100.6.28", mac: "02:AB:CD:00:06:28", hostname: "pdf-tools", state: "0" },
       { ip: "10.100.220.25", mac: "00:7f:1d:00:00:03", hostname: "acme-smart-plug-3", state: "0" },
       { ip: "10.100.1.40", mac: "aa:bb:cc:00:00:40", hostname: "build-box", state: "0" },
       { ip: "10.100.1.41", mac: "aa:bb:cc:00:00:41", hostname: "pixel-7", state: "0" },
@@ -330,6 +330,7 @@ describe("not monitored", () => {
       snapshots: { ...snapshots, opnsense: withOpn ? opn : null },
       dismissed: new Set(dismissed),
       publicUrl: "https://ow.test",
+      lanes: [{ node: "pve", vlan: 6, bridge: "vmbr2" }],
     });
 
   it("matches by hostname, then IP, and skips phones and unnamed leases", () => {
@@ -380,6 +381,7 @@ describe("not monitored", () => {
     expect(
       computeUnmonitored({
         enrolled: [],
+        lanes: [],
         snapshots: {
           proxmox: null,
           opnsense: null,

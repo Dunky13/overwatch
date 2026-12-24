@@ -68,7 +68,7 @@ describe("SITE_LOCAL_DNS", () => {
   it("defaults to wildcard and fails fast for unbound without SITE_CADDY_IP", () => {
     expect(parseEnv(baseEnv).site.localDns).toBe("wildcard");
     expect(() => parseEnv({ ...baseEnv, SITE_LOCAL_DNS: "unbound" })).toThrow(/SITE_CADDY_IP/);
-    expect(parseEnv({ ...baseEnv, SITE_LOCAL_DNS: "unbound", SITE_CADDY_IP: "10.100.80.1" }).site.localDns).toBe(
+    expect(parseEnv({ ...baseEnv, SITE_LOCAL_DNS: "unbound", SITE_CADDY_IP: "10.100.6.1" }).site.localDns).toBe(
       "unbound",
     );
   });

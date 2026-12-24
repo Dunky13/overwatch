@@ -1,11 +1,10 @@
 // Hub-side price table for the usage page. USD per 1M tokens.
 //
-// Sources: Anthropic model/pricing table as served by the claude-api skill (cached 2026-11-03); the first-party
-// API rates in docs.claude.com. Cache rates: where Anthropic states them (marked) they are used; otherwise
+// Source: the model pricing table on platform.claude.com/docs/en/about-claude/pricing. Cache rates: where Anthropic states them (marked) they are used; otherwise
 // read = 0.1x input and 5-minute write = 1.25x input are ASSUMED (`cacheAssumed: true`).
 // Not included on purpose (no verified public price): older Claude models (4.5 and below) and every
 // OpenAI/Codex model. Those cost out as unknown (null) and are listed on the usage page.
-export const PRICING_VERIFIED_AT = "2026-11-03";
+export const PRICING_VERIFIED_AT = "2026-12-23";
 
 export type Price = {
   input: number;
@@ -27,14 +26,16 @@ const p = (input: number, output: number, cacheRead?: number): Price => ({
 const PRICES: Record<string, Price> = {
   "claude-fable-5-2": p(8, 40, 0.2),
   "claude-mythos-5-2": p(8, 40, 0.2),
-  "claude-fable-5-1": p(10, 50),
-  "claude-mythos-5-1": p(10, 50),
+  "claude-fable-5-1": p(10, 50, 0.25),
+  "claude-mythos-5-1": p(10, 50, 0.25),
   "claude-fable-5": p(10, 50),
+  "claude-opus-5-6": p(4, 20, 0.2),
   "claude-opus-5-5": p(4, 20, 0.2),
   "claude-opus-5": p(5, 25),
   "claude-opus-4-8": p(5, 25),
   "claude-opus-4-7": p(5, 25),
   "claude-opus-4-6": p(5, 25),
+  "claude-sonnet-5-6": p(2, 10, 0.1),
   "claude-sonnet-5-5": p(2, 10, 0.1),
   "claude-sonnet-5": p(2, 10),
   "claude-sonnet-4-6": p(3, 15),

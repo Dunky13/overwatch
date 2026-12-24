@@ -82,6 +82,19 @@ impl Default for Update {
     }
 }
 
+/// Installing the machine's own package updates when the hub asks. Only ever on a `pi`, whatever this says.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OsUpdate {
+    pub enabled: bool,
+}
+
+impl Default for OsUpdate {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -101,6 +114,7 @@ pub struct Config {
     pub agent_config: AgentConfig,
     pub executor: Executor,
     pub update: Update,
+    pub os_update: OsUpdate,
 }
 
 impl Config {

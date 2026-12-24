@@ -220,6 +220,7 @@ const summaryOf = (s: Spec): z.input<typeof HostSummary> => {
     memUsedBytes: online ? memUsed(s) : null,
     memTotalBytes: s.memGiB * GIB,
     diskMaxPercent: Math.max(...s.disks.map((d) => d.usedPct)),
+    diskMaxMount: s.disks.toSorted((a, b) => b.usedPct - a.usedPct)[0]?.mount ?? null,
     gpuPercent: online && s.gpu ? s.gpu.util : null,
     gpuMemPercent: online && s.gpu ? s.gpu.memPct : null,
     peaks: online
@@ -230,6 +231,7 @@ const summaryOf = (s: Spec): z.input<typeof HostSummary> => {
         }
       : { cpu: null, mem: null, gpu: null },
     piThrottled: s.throttled ?? (s.roles.includes("pi") ? 0 : null),
+    asleep: false,
     daemonVersion: s.version,
     latestDaemonVersion: LATEST,
     outdated,

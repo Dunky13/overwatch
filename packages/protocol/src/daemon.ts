@@ -27,6 +27,8 @@ export const HostInfo = z.object({
   collectors: z.array(z.string()).optional(),
   // The daemon's `system` interval; the hub marks a host silent after 3 missed intervals.
   reportIntervalSec: z.number().int().positive().optional(),
+  // False: the machine does not update its daemon by itself. Daemons before 0.1.6 do not say.
+  autoUpdate: z.boolean().optional(),
 });
 
 export const SystemDisk = z.object({
@@ -45,6 +47,9 @@ export const SystemSample = section({
   swapUsedBytes: z.number().int().nonnegative(),
   swapTotalBytes: z.number().int().nonnegative(),
   disks: z.array(SystemDisk),
+  // IPv4 addresses with prefix ("10.100.40.15/24") of interfaces that are up: which networks this host can send a
+  // Wake-on-LAN packet on. Absent from daemons before 0.1.5.
+  addresses: z.array(z.cidrv4()).optional(),
   net: z.array(
     z.object({
       iface: z.string(),
@@ -129,6 +134,10 @@ export const repoPath = (p: Pick<Project, "path" | "git">): string => {
 
 export const ProjectsSample = section({ roots: z.array(z.string()), projects: z.array(Project) });
 
+/** Stopped on purpose: agent-heavy reports a cancelled job as done with the exit code of Ctrl-C. */
+export const jobCancelled = (state: string, exitCode: number | null): boolean =>
+  /cancel/i.test(state) || (state === "done" && exitCode === 130);
+
 export const AgentJob = z.object({
   id: z.number().int(),
   title: z.string().nullable(),
@@ -178,6 +187,10 @@ export const agentStateBucket = (state: string): "active" | "waiting" | "done" =
   return "waiting";
 };
 
+/** Waiting for its turn: agent-heavy's bucket also holds states it does not know, such as a failure or a cancellation. */
+export const jobWaiting = (j: { state: string; finishedAt: string | null }): boolean =>
+  !j.finishedAt && agentStateBucket(j.state) === "waiting" && !/fail|error|cancel/i.test(j.state);
+
 export const LlmThread = z.object({
   source: z.enum(["t3code", "claude", "codex"]),
   id: z.string(),
@@ -218,6 +231,26 @@ export const AgentTimeline = z.object({
   skippedTurns: z.number().int().positive().optional(),
 });
 export type AgentTimeline = z.infer<typeof AgentTimeline>;
+
+const SAME_MS = 10 * 60_000;
+/** T3 Code's agents leave a transcript as well: in its worktrees, or in the same folder while the thread worked. */
+export const isT3Transcript = (
+  t: Pick<z.infer<typeof LlmThread>, "source" | "project" | "updatedAt">,
+  t3: z.infer<typeof AgentTimeline>["threads"],
+): boolean => {
+  if (t.source === "t3code") return false;
+  const at = Date.parse(t.updatedAt);
+  return (
+    (t.project?.includes("/.t3/") ?? false) ||
+    t3.some(
+      (x) =>
+        x.project === t.project &&
+        [...x.spans, ...(x.subagents?.spans ?? [])].some(
+          (s) => at > Date.parse(s.start) - SAME_MS && at < Date.parse(s.end) + SAME_MS,
+        ),
+    )
+  );
+};
 
 export const LlmThreadsSample = section({
   t3codeRunning: z.boolean(),
@@ -347,6 +380,48 @@ export const ExecutorCatalogSample = section({
   apps: z.array(z.string().regex(/^[a-z0-9-]+$/)),
 });
 
+// PVE executor hosts only: what is waiting to be updated inside the running LXC guests. Read-only: package lists are
+// not refreshed, so `listsAt` says how old the counts are.
+export const GuestUpdates = z.object({
+  vmid: z.number().int().positive(),
+  os: z
+    .object({
+      id: z.string().max(40),
+      pending: z.number().int().nonnegative(),
+      // Null where the distribution does not mark security updates (Alpine).
+      security: z.number().int().nonnegative().nullable(),
+      listsAt: iso.nullable(),
+      rebootRequired: z.boolean(),
+    })
+    .nullable(),
+  // The community-scripts app the guest was installed from. `repo` is null when the script does not follow the latest
+  // GitHub release (pinned or prefixed versions, other forges).
+  app: z
+    .object({
+      slug: z.string().regex(/^[a-z0-9-]+$/),
+      version: z.string().max(80).nullable(),
+      repo: z
+        .string()
+        .regex(/^[\w.-]+\/[\w.-]+$/)
+        .nullable(),
+    })
+    .nullable(),
+  error: z.string().max(500).nullable(),
+});
+export type GuestUpdates = z.infer<typeof GuestUpdates>;
+export const GuestUpdatesSample = section({ checkedAt: iso, guests: z.array(GuestUpdates).max(500) });
+
+// Packages waiting on a Raspberry Pi itself, and which ones the update removes. The daemon refreshes the package lists first;
+// `refreshError` says why that did not work, and the rest then comes from old lists.
+export const OsUpdates = z.object({
+  checkedAt: iso,
+  pending: z.number().int().nonnegative(),
+  security: z.number().int().nonnegative(),
+  removes: z.array(z.string()),
+  refreshError: z.string().nullable(),
+});
+export const OsUpdatesSample = section(OsUpdates.shape);
+
 // Fingerprints of the agent config files (rules, commands, agent prompts). Never content: paths start with `~/`
 // when under the home folder.
 export const AgentConfigFile = z.object({
@@ -358,6 +433,13 @@ export const AgentConfigFile = z.object({
 });
 export const AgentConfigSample = section({ files: z.array(AgentConfigFile), truncated: z.boolean() });
 export type AgentConfigSample = z.infer<typeof AgentConfigSample>;
+
+// Security checks a machine ran on itself. `items` names what was found, or says why a check could not run. An id the hub
+// does not know (newer daemon) is ignored.
+export const SecuritySample = section({
+  checks: z.array(z.object({ id: z.string(), state: z.enum(["ok", "bad", "unknown"]), items: z.array(z.string()) })),
+});
+export type SecuritySample = z.infer<typeof SecuritySample>;
 
 export const DaemonReport = z.object({
   protocol: z.literal(1),
@@ -374,10 +456,13 @@ export const DaemonReport = z.object({
   containers: ContainersSample.optional(),
   llmUsage: LlmUsageSample.optional(),
   executorCatalog: ExecutorCatalogSample.optional(),
+  guestUpdates: GuestUpdatesSample.optional(),
+  security: SecuritySample.optional(),
+  osUpdates: OsUpdatesSample.optional(),
 });
 export type DaemonReport = z.infer<typeof DaemonReport>;
 
-// ---- Executor jobs (hub → daemon, pulled). Only on daemons with executor.enabled = true. ----
+// ---- Executor jobs (hub → daemon, pulled). Only on daemons with executor.enabled = true, except `host.update`. ----
 // Closed set of job kinds: the daemon never executes free-form commands.
 
 // Sets Claude Code skillOverrides / enabledPlugins entries in ~/.claude/settings.json on one host ("on" removes
@@ -396,13 +481,45 @@ export const QueueOrderJob = z.object({
   order: z.array(z.number().int().positive()).min(2).max(100),
 });
 
+export const Bridge = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.-]{0,14}$/);
 export const CommunityScriptJob = z.object({
   kind: z.literal("community-script.install"),
   // Slug of a script under the configured local mirror's ct/ dir; validated against /^[a-z0-9-]+$/.
   app: z.string().regex(/^[a-z0-9-]+$/),
-  ctid: z.number().int().min(604).max(699),
+  // Site convention: CTID LNN <-> 10.100.L.NN <-> 02:ab:cd:00:0L:NN on VLAN L (L 1..9, NN 04..99).
+  // LNN: VLAN digit and host number; 00 to 03 are reserved in every subnet.
+  ctid: z
+    .number()
+    .int()
+    .min(104)
+    .max(999)
+    .refine((n) => n % 100 >= 4, "host numbers 00 to 03 are reserved"),
   hostname: z.string().regex(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/),
-  mac: z.string().regex(/^02:ab:cd:00:06:\d{2}$/),
+  mac: z.string().regex(/^02:ab:cd:00:0[1-9]:\d{2}$/),
+  // Where the container is plugged in. Without them the scripts use vmbr0 untagged, whatever the CTID says, so the hub
+  // always sends both and only to daemons that understand them (0.1.5+).
+  bridge: Bridge.optional(),
+  vlan: z.number().int().min(1).max(9).optional(),
+});
+
+// Updates one LXC on the PVE host that runs it: `os` = its packages, `app` = the community-scripts app in it. The
+// daemon first makes an `overwatch-preupdate-<unix time>` snapshot, and does nothing if that fails.
+export const GuestUpdateScope = z.enum(["os", "app"]);
+export const GuestUpdateJob = z.object({
+  kind: z.literal("guest.update"),
+  vmid: z.number().int().min(100).max(999_999_999),
+  scope: GuestUpdateScope,
+});
+
+// A Raspberry Pi installs its own package updates, except the kernel of one that boots from the network. It takes no input: what runs is fixed in the
+// daemon. A daemon accepts it only with the `pi` role in its own config and `[os_update] enabled` not switched off.
+export const HostUpdateJob = z.object({ kind: z.literal("host.update") });
+
+// Sends a Wake-on-LAN packet from a host on the device's own network. Delivered in the report response.
+export const WakeJob = z.object({
+  kind: z.literal("wake"),
+  mac: z.string().regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/),
+  broadcast: z.ipv4(),
 });
 
 export const ExecutorJob = z.object({
@@ -410,7 +527,14 @@ export const ExecutorJob = z.object({
   createdAt: iso,
   // The hub gives up on the job after this instant; the daemon must stop (and report failed) by then.
   deadline: iso.optional(),
-  spec: z.discriminatedUnion("kind", [CommunityScriptJob, SkillSettingsJob, QueueOrderJob]),
+  spec: z.discriminatedUnion("kind", [
+    CommunityScriptJob,
+    GuestUpdateJob,
+    HostUpdateJob,
+    SkillSettingsJob,
+    QueueOrderJob,
+    WakeJob,
+  ]),
 });
 export type ExecutorJob = z.infer<typeof ExecutorJob>;
 
@@ -428,7 +552,9 @@ export type ExecutorJobResult = z.infer<typeof ExecutorJobResult>;
 
 export const ReportResponse = z.object({
   updateAvailable: z.boolean(),
-  // A pending skill-settings or queue-order job for this host, if any (older daemons ignore it).
+  // The owner pressed "Update now": skip the wait between update checks. Daemons before 0.1.6 ignore it.
+  updateNow: z.boolean().optional(),
+  // A pending skill-settings, queue-order or wake job for this host, if any (older daemons ignore it).
   job: ExecutorJob.optional(),
 });
 export type ReportResponse = z.infer<typeof ReportResponse>;

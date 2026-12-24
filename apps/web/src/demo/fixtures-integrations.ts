@@ -1,6 +1,8 @@
 // Fictional homelab integrations: a small Proxmox cluster, firewall, k3s, forges and two printers.
 import type { z } from "zod";
 import type {
+  HomelabView,
+  WhatsGoingOn,
   ForgesSnapshot,
   IntegrationDetail,
   IntegrationStatus,
@@ -672,6 +674,15 @@ export const overview: z.input<typeof Overview> = {
       { host: { id: "ember", name: "ember" } },
     ),
     attn(
+      "homelab:app-updates",
+      "info",
+      "guest-app-updates",
+      "2 apps can be updated",
+      "wiki to 2.6.0, paperless to 2.20.1",
+      "integration",
+      "/homelab#updates",
+    ),
+    attn(
       "drift-borealis",
       "warn",
       "config-drift",
@@ -705,6 +716,10 @@ export const overview: z.input<typeof Overview> = {
   summary: {
     hostsTotal: hostSummaries.length,
     hostsOnline: hostSummaries.filter((h) => h.online).length,
+    hostsAsleep: 0,
+    fullestDisk: hostSummaries
+      .map((h) => ({ name: `${h.name}: ${h.diskMaxMount}`, percent: h.diskMaxPercent ?? 0 }))
+      .reduce((a, b) => (b.percent > a.percent ? b : a)),
     projectsTotal: projects.length,
     projectsDirty: projects.filter((p) => p.flags.includes("dirty")).length,
     guestsRunning: running,
@@ -717,4 +732,78 @@ export const overview: z.input<typeof Overview> = {
   },
   integrations: integrationStatuses,
   dryRun: true,
+};
+
+const update = (vmid: number, name: string, node: string, slug: string, version: string, latest: string) => ({
+  vmid,
+  name,
+  node,
+  checkedAt: ago(20 * MIN),
+  os: { id: "debian", pending: 0, security: 0, listsAt: ago(DAY), rebootRequired: false },
+  app: { slug, version, repo: `demo/${slug}` },
+  latest: { version: latest, url: `https://example.com/${slug}/releases` },
+  appUpdate: version !== latest,
+  error: null,
+});
+export const homelab: z.input<typeof HomelabView> = {
+  lanes: [],
+  updates: {
+    guests: [
+      update(101, "media", "cirrus", "media", "10.11.4", "10.11.4"),
+      update(102, "wiki", "cirrus", "wiki", "2.5.3", "2.6.0"),
+      update(107, "paperless", "cumulus", "paperless", "2.19.6", "2.20.1"),
+    ],
+    unchecked: [],
+  },
+  findings: [],
+  securityUnchecked: [],
+  devices: [],
+  suggestions: [],
+};
+
+export const goingOn: z.input<typeof WhatsGoingOn> = {
+  running: [
+    {
+      id: "t1",
+      kind: "thread",
+      title: "Add CSV batch import",
+      project: "ledger-api",
+      where: "atlas",
+      at: ago(8 * MIN),
+      state: "running",
+      href: "/dev",
+    },
+    {
+      id: "j1",
+      kind: "job",
+      title: "cargo test --workspace",
+      project: "render-farm",
+      where: "borealis",
+      at: ago(11 * MIN),
+      state: "running",
+      href: "/queue",
+    },
+  ],
+  waiting: 1,
+  ended: [
+    {
+      id: "c1",
+      kind: "ci",
+      title: "CI of ledger-api, main",
+      project: "acme/ledger-api",
+      where: "forge",
+      at: ago(70 * MIN),
+      state: "failed",
+    },
+    {
+      id: "t2",
+      kind: "thread",
+      title: "Invoice export button",
+      project: "acme-web",
+      where: "atlas",
+      at: ago(3 * HOUR),
+      state: "done",
+      href: "/dev",
+    },
+  ],
 };

@@ -16,9 +16,15 @@ const Job = z.looseObject({
   schedule: z.string().optional(),
   storage: z.string().optional(),
   "next-run": z.number().optional(),
+  // These pick the guests, instead of a list.
+  all: z.union([z.boolean(), z.coerce.number()]).optional(),
+  pool: z.string().optional(),
+  node: z.string().optional(),
 });
 // included_volumes resolves every selection mode (vmid list, all, exclude, pool) to the guests a job backs up.
-const Included = data(z.looseObject({ children: z.array(z.looseObject({ id: z.coerce.number().int() })).default([]) }));
+export const Included = data(
+  z.looseObject({ children: z.array(z.looseObject({ id: z.coerce.number().int() })).default([]) }),
+);
 export const VzdumpTask = z.looseObject({
   upid: z.string(),
   // The vmid for a single-guest backup, "" for a job run that covers several guests.
@@ -30,14 +36,17 @@ export const VzdumpTask = z.looseObject({
 const TaskLog = data(z.array(z.looseObject({ t: z.string() })));
 
 export type GuestResult = { vmid: number; ok: boolean };
-export type LogSummary = { storage: string | null; results: GuestResult[] };
+// streamed: the archive went to another program (`vzdump --stdout`), so Proxmox kept nothing to restore from.
+export type LogSummary = { storage: string | null; results: GuestResult[]; streamed?: boolean };
 type Summary = { lastOkAt: string | null; lastOkStorage: string | null; lastAttempt: { at: string; ok: boolean } };
 
 /** Storage and per-guest results of a vzdump log. A guest without a Finished or failed line was not reached. */
 export function parseVzdumpLog(lines: string[]): LogSummary {
   const out = new Map<number, boolean>();
   let storage: string | null = null;
+  let streamed = false;
   for (const t of lines) {
+    if (t.includes("sending archive to stdout")) streamed = true;
     const start = /starting new backup job: vzdump .*--storage (\S+)/.exec(t);
     if (start?.[1]) storage = start[1];
     const done = /Finished Backup of VM (\d+)/.exec(t);
@@ -45,7 +54,7 @@ export function parseVzdumpLog(lines: string[]): LogSummary {
     const failed = /ERROR: Backup of VM (\d+) failed/.exec(t);
     if (failed) out.set(Number(failed[1]), false);
   }
-  return { storage, results: [...out].map(([vmid, ok]) => ({ vmid, ok })) };
+  return { storage, results: [...out].map(([vmid, ok]) => ({ vmid, ok })), ...(streamed ? { streamed } : {}) };
 }
 
 /** Newest successful backup (and its storage) and newest attempt per guest, whatever order the tasks come in. */
@@ -169,7 +178,7 @@ export async function collectBackups(
   const summary = summariseGuests(
     finished.flatMap((t) => {
       const log = cache.get(t.upid);
-      return log ? [{ endtime: t.endtime, log: withOwnResult(t, log) }] : [];
+      return log && !log.streamed ? [{ endtime: t.endtime, log: withOwnResult(t, log) }] : [];
     }),
   );
 
@@ -180,7 +189,10 @@ export async function collectBackups(
   const inDisabled = covered(false);
   const lastRuns = onlineNodes.flatMap((node) => {
     // The newest run, job or single guest: a scheduled job covering one guest on a node also carries that guest's id.
-    const run = finished.filter((t) => t.node === node).toSorted((a, b) => b.endtime - a.endtime)[0];
+    // A streamed one kept no backup, so it must not hide a failed job before it.
+    const run = finished
+      .filter((t) => t.node === node && !cache.get(t.upid)?.streamed)
+      .toSorted((a, b) => b.endtime - a.endtime)[0];
     return run
       ? [
           {
@@ -202,6 +214,8 @@ export async function collectBackups(
       storage: j.storage ?? null,
       nextRunAt: j["next-run"] !== undefined ? iso(j["next-run"]) : null,
       vmids: included[i] ?? [],
+      ownPick: Boolean(j.all) || Boolean(j.pool),
+      node: j.node ?? null,
     })),
     guests: guestVmids.map((vmid): Backups["guests"][number] => {
       const s = summary.get(vmid);

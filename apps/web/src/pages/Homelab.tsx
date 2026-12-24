@@ -1,22 +1,23 @@
 import { useState } from "react";
-import { Link } from "react-router";
+import { Link, useLocation } from "react-router";
 import type { z } from "zod";
-import { type TailscaleDevice, volumeKey } from "@overwatch/protocol";
+import { type OpnsenseSnapshot, type TailscaleDevice, volumeKey } from "@overwatch/protocol";
 import { ProxmoxGate, OpnsenseGate, TailscaleGate } from "../gate.tsx";
 import { bytes, percent, ratioPercent, relTime, uptime } from "../format.ts";
-import { HBars, type HRow } from "../charts.tsx";
-import { missingCaption, useOpnsenseData, usePrinterData, useProxmoxData, useTailscaleData } from "../integrations.ts";
-import { useIgnoredVolumes } from "../queries.ts";
-import { Kpi, KpiRow, SegMeter } from "../kpi.tsx";
+import { gatewayUp, useOpnsenseData, useProxmoxData } from "../integrations.ts";
+import { useHomelab, useIgnoredVolumes } from "../queries.ts";
+import { PlanButton } from "../planButton.tsx";
+import { RowMenu } from "../rowMenu.tsx";
 import { MetricChart } from "../metricChart.tsx";
 import { BackupsSection } from "./Backups.tsx";
-import { statusLabel } from "./PrinterPanel.tsx";
-import { Badge, Empty, Meter, PageHeader, Section, Time } from "../ui.tsx";
+import { gaps, NotChecked } from "./HomelabGuest.tsx";
+import { GuestList } from "./HomelabGuests.tsx";
+import { SecurityTab } from "./HomelabSecurity.tsx";
+import { UpdatesTab } from "./HomelabUpdates.tsx";
+import { WakeSection } from "./WakeDevices.tsx";
+import { Async, Badge, Empty, ExtLink, Meter, PageHeader, Section, Time } from "../ui.tsx";
 
-const actionLink = (action: string, input: Record<string, string | number>) =>
-  `/actions?${new URLSearchParams({ action, ...Object.fromEntries(Object.entries(input).map(([k, v]) => [k, String(v)])) })}`;
-
-function Proxmox() {
+function NodesTab() {
   const ignored = new Set(useIgnoredVolumes().data?.keys);
   return (
     <ProxmoxGate>
@@ -64,83 +65,6 @@ function Proxmox() {
               </tbody>
             </table>
           </Section>
-          <Section title={`Guests (${p.guests.filter((g) => !g.template).length})`}>
-            <table className="rtable">
-              <thead>
-                <tr>
-                  <th scope="col">Guest</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">CPU</th>
-                  <th scope="col">Memory</th>
-                  <th scope="col">Uptime</th>
-                  <th scope="col">Power</th>
-                </tr>
-              </thead>
-              <tbody>
-                {p.guests
-                  .filter((g) => !g.template)
-                  .map((g) => (
-                    <tr key={g.vmid}>
-                      <th scope="row" data-label="Guest">
-                        {g.name}
-                        <span className="muted small block">
-                          {g.type === "lxc" ? "LXC" : "VM"} {g.vmid} on {g.node}
-                        </span>
-                        {g.tags.map((t) => (
-                          <span key={t} className="chip">
-                            {t}
-                          </span>
-                        ))}
-                      </th>
-                      <td data-label="Status">
-                        <Badge tone={g.status === "running" ? "ok" : "muted"}>{g.status}</Badge>
-                      </td>
-                      <td data-label="CPU" className="mono">
-                        {g.status === "running" ? percent(g.cpu * 100) : "n/a"}
-                      </td>
-                      <td data-label="Memory" className="mono">
-                        {g.status === "running" ? `${bytes(g.mem)} / ${bytes(g.maxmem)}` : bytes(g.maxmem)}
-                      </td>
-                      <td data-label="Uptime">{g.status === "running" ? uptime(g.uptime) : "n/a"}</td>
-                      <td data-label="Power">
-                        <span className="btn-row">
-                          {g.status === "running" ? (
-                            <>
-                              <Link
-                                className="btn"
-                                to={actionLink("proxmox.power", { vmid: g.vmid, op: "shutdown" })}
-                                aria-label={`Plan shutdown of ${g.name}`}
-                              >
-                                Shutdown
-                              </Link>
-                              <Link
-                                className="btn"
-                                to={actionLink("proxmox.power", { vmid: g.vmid, op: "reboot" })}
-                                aria-label={`Plan reboot of ${g.name}`}
-                              >
-                                Reboot
-                              </Link>
-                            </>
-                          ) : (
-                            <Link
-                              className="btn"
-                              to={actionLink("proxmox.power", { vmid: g.vmid, op: "start" })}
-                              aria-label={`Plan start of ${g.name}`}
-                            >
-                              Start
-                            </Link>
-                          )}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
-            <p className="muted small">
-              Next free VMID: {p.nextId ?? "unknown"}.{" "}
-              <Link to={actionLink("community-scripts.launch", {})}>Launch a community-scripts app</Link>
-            </p>
-          </Section>
           <Section title="Storage">
             <ul className="bars">
               {p.storage
@@ -158,7 +82,6 @@ function Proxmox() {
                 ))}
             </ul>
           </Section>
-          <BackupsSection p={p} />
           <Section title="Recent tasks">
             {p.tasks.length === 0 ? (
               <Empty title="No recent tasks" />
@@ -199,6 +122,65 @@ function Proxmox() {
         </>
       )}
     </ProxmoxGate>
+  );
+}
+
+type Interface = z.infer<typeof OpnsenseSnapshot>["interfaces"][number];
+
+/** What an interface is, in words: `vtnet1_vlan3` is "a VLAN on LAN". */
+function interfaceKind(i: Interface, all: Interface[]): string {
+  const vlan = /^(.+)_vlan(\d+)$/.exec(i.device);
+  if (vlan) return `VLAN ${vlan[2]} on ${all.find((x) => x.device === vlan[1])?.name ?? vlan[1]}`;
+  return i.device.startsWith("wg") ? "WireGuard tunnel" : "Network port";
+}
+
+function InterfaceRows({ list, all }: { list: Interface[]; all: Interface[] }) {
+  return (
+    <ul className="rows">
+      {list.map((i) => (
+        <li key={i.device} className="row pair-row">
+          <span className="row-main">
+            <strong>{i.name}</strong>
+            <span className="small">
+              {interfaceKind(i, all)} <span className="muted mono">{i.device}</span>
+            </span>
+            {i.addresses.map((a) => (
+              <span key={a} className="muted small mono">
+                {a}
+              </span>
+            ))}
+          </span>
+          <span className="pair-end small">
+            <span>
+              <span className="muted">in</span> <span className="mono">{bytes(i.rxBytes)}</span>
+            </span>
+            <span>
+              <span className="muted">out</span> <span className="mono">{bytes(i.txBytes)}</span>
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function Networks({ interfaces }: { interfaces: Interface[] }) {
+  // Without an address, or only talking to itself: nothing on your network is behind it.
+  const own = interfaces.filter((i) => i.addresses.length > 0 && !i.device.startsWith("lo"));
+  const rest = interfaces.filter((i) => !own.includes(i));
+  return (
+    <Section title={`Networks (${own.length})`}>
+      <InterfaceRows list={own} all={interfaces} />
+      <p className="muted small">
+        The address is the firewall's own on that network. In and out are seen from the firewall, since it last started.
+      </p>
+      {rest.length > 0 ? (
+        <details className="drill">
+          <summary>Without a network of their own ({rest.length})</summary>
+          <InterfaceRows list={rest} all={interfaces} />
+        </details>
+      ) : null}
+    </Section>
   );
 }
 
@@ -254,7 +236,7 @@ function Opnsense() {
                         <span className="muted small block mono">{g.address ?? ""}</span>
                       </th>
                       <td data-label="Status">
-                        <Badge tone={/online|up|none/i.test(g.status) ? "ok" : "bad"}>{g.status}</Badge>
+                        <Badge tone={gatewayUp(g.status) ? "ok" : "bad"}>{g.status}</Badge>
                       </td>
                       <td data-label="Latency" className="mono">
                         {g.delayMs === null ? "n/a" : `${g.delayMs.toFixed(1)} ms`}
@@ -268,74 +250,38 @@ function Opnsense() {
               </table>
             )}
           </Section>
-          <Section title="Interfaces">
-            <table className="rtable">
-              <thead>
-                <tr>
-                  <th scope="col">Interface</th>
-                  <th scope="col">Device</th>
-                  <th scope="col">Received</th>
-                  <th scope="col">Sent</th>
-                </tr>
-              </thead>
-              <tbody>
-                {o.interfaces.map((i) => (
-                  <tr key={i.device}>
-                    <th scope="row" data-label="Interface">
-                      {i.name}
-                    </th>
-                    <td data-label="Device" className="mono">
-                      {i.device}
-                    </td>
-                    <td data-label="Received" className="mono">
-                      {bytes(i.rxBytes)}
-                    </td>
-                    <td data-label="Sent" className="mono">
-                      {bytes(i.txBytes)}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Section>
-          <Section
-            title="Caddy routes"
-            aside={
-              <span className="muted small">
-                {o.caddy.domains.length} domains, {o.caddy.subdomains.length} subdomains
-              </span>
-            }
-          >
-            {o.caddy.subdomains.length === 0 ? (
-              <Empty title="No Caddy subdomains" />
+          <Networks interfaces={o.interfaces} />
+          <Section title={`Published sites (${o.caddy.sites?.length ?? 0})`}>
+            {!o.caddy.sites?.length ? (
+              <Empty
+                title={
+                  o.caddy.sites
+                    ? "No sites in Caddy"
+                    : "Caddy could not be read (not installed, or the hub's user needs Services: Caddy)"
+                }
+              />
             ) : (
-              <table className="rtable">
-                <thead>
-                  <tr>
-                    <th scope="col">Subdomain</th>
-                    <th scope="col">Detail</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {o.caddy.subdomains.map((c) => (
-                    <tr key={c.uuid}>
-                      <th scope="row" data-label="Subdomain">
-                        {c.name}
-                      </th>
-                      <td data-label="Detail" className="mono small">
-                        {c.detail}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              <ul className="rows">
+                {o.caddy.sites.map((c) => (
+                  <li key={c.fqdn} className="row pair-row">
+                    <span className="row-main">
+                      <strong>
+                        <ExtLink href={`https://${c.fqdn}`}>{c.fqdn}</ExtLink>
+                      </strong>
+                      <span className="muted small mono">
+                        {c.upstreams.map((u) => `${u.host}${u.port ? `:${u.port}` : ""}`).join(", ") || "n/a"}
+                      </span>
+                    </span>
+                    <span className="pair-end">
+                      <Badge tone={c.gate ? "ok" : "warn"}>{c.gate ?? "No access list"}</Badge>
+                    </span>
+                  </li>
+                ))}
+              </ul>
             )}
-            {o.caddy.accessLists.length > 0 ? (
-              <p className="muted small">Access lists: {o.caddy.accessLists.map((a) => a.name).join(", ")}</p>
-            ) : null}
           </Section>
           <Section
-            title={`Kea leases (${o.keaLeases.length})`}
+            title={`DHCP leases (${o.keaLeases.length})`}
             aside={
               <button type="button" className="btn" aria-expanded={showLeases} onClick={() => setShowLeases((s) => !s)}>
                 {showLeases ? "Hide" : "Show"}
@@ -398,6 +344,14 @@ export const keyExpiryState = (
   return { tone: days < 14 ? "warn" : "ok", text: `Expires ${relTime(d.keyExpiry, now)}` };
 };
 
+const tsAction = (deviceId: string, op: string, text: string, className = "menu-item") => (
+  <li>
+    <PlanButton className={className} actionId="tailscale.device" input={{ op, deviceId }}>
+      {text}
+    </PlanButton>
+  </li>
+);
+
 function Tailscale() {
   return (
     <TailscaleGate>
@@ -453,44 +407,24 @@ function Tailscale() {
                       )}
                     </td>
                     <td data-label="Actions">
-                      <span className="btn-row">
-                        {!d.authorized ? (
+                      <RowMenu label={`Actions for ${d.name}`}>
+                        {!d.authorized ? tsAction(d.id, "authorize", "Authorise") : null}
+                        {!d.keyExpiryDisabled ? tsAction(d.id, "disable-key-expiry", "Turn off key expiry") : null}
+                        <li>
                           <Link
-                            className="btn"
-                            to={actionLink("tailscale.device", { op: "authorize", deviceId: d.id })}
-                            aria-label={`Plan authorising ${d.name}`}
+                            className="menu-item"
+                            to={`/actions?${new URLSearchParams({
+                              action: "tailscale.device",
+                              op: "set-tags",
+                              deviceId: d.id,
+                              tags: d.tags.join(","),
+                            })}`}
                           >
-                            Authorise
+                            Edit tags
                           </Link>
-                        ) : null}
-                        {!d.keyExpiryDisabled ? (
-                          <Link
-                            className="btn"
-                            to={actionLink("tailscale.device", { op: "disable-key-expiry", deviceId: d.id })}
-                            aria-label={`Plan disabling key expiry for ${d.name}`}
-                          >
-                            No expiry
-                          </Link>
-                        ) : null}
-                        <Link
-                          className="btn"
-                          to={actionLink("tailscale.device", {
-                            op: "set-tags",
-                            deviceId: d.id,
-                            tags: d.tags.join(","),
-                          })}
-                          aria-label={`Plan editing tags of ${d.name}`}
-                        >
-                          Tags
-                        </Link>
-                        <Link
-                          className="btn btn-danger"
-                          to={actionLink("tailscale.device", { op: "remove", deviceId: d.id })}
-                          aria-label={`Plan removing ${d.name}`}
-                        >
-                          Remove
-                        </Link>
-                      </span>
+                        </li>
+                        {tsAction(d.id, "remove", "Remove", "menu-item menu-danger")}
+                      </RowMenu>
                     </td>
                   </tr>
                 );
@@ -503,131 +437,111 @@ function Tailscale() {
   );
 }
 
-function NotConfigured({ what, vars }: { what: string; vars: string }) {
+const TITLES = {
+  updates: "Updates",
+  security: "Security",
+  backups: "Backups",
+  nodes: "Proxmox nodes",
+  network: "Network",
+  tailscale: "Tailscale",
+  wake: "Wake a device",
+} as const;
+const isTab = (id: string): id is keyof typeof TITLES => Object.hasOwn(TITLES, id);
+
+function Containers() {
+  const lab = useHomelab();
+  const opn = useOpnsenseData();
   return (
-    <p className="muted small nc">
-      {what} not configured. <span className="mono">{vars}</span> <Link to="/settings">Settings</Link>
-    </p>
+    <>
+      <PageHeader title="Containers">
+        <Link className="btn btn-primary" to="/homelab/new">
+          New container
+        </Link>
+      </PageHeader>
+      <ProxmoxGate>
+        {(p) => (
+          <>
+            <NotChecked what={gaps(p, opn.status?.status === "error", lab.isError)} />
+            <GuestList
+              guests={p.guests.filter((g) => !g.template)}
+              opn={opn.data}
+              updates={lab.data?.updates.guests ?? []}
+              findings={lab.data?.findings ?? []}
+              backups={p.backups?.guests ?? []}
+            />
+          </>
+        )}
+      </ProxmoxGate>
+    </>
   );
 }
 
-export function HomelabPage() {
+function Security() {
+  const lab = useHomelab();
   const pve = useProxmoxData();
   const opn = useOpnsenseData();
-  const ts = useTailscaleData();
-  const printer = usePrinterData();
-  const guests = pve.data?.guests.filter((g) => !g.template);
-  const running = guests?.filter((g) => g.status === "running").length ?? 0;
-  const gw = opn.data?.gateways[0];
-  const online = ts.data?.devices.filter((d) => d.online).length ?? 0;
-  const nodeRows: HRow[] = (pve.data?.nodes ?? []).flatMap((n) => [
-    { key: `${n.node}-cpu`, name: `${n.node} CPU`, frac: n.cpu, right: <b>{percent(n.cpu * 100)}</b> },
-    {
-      key: `${n.node}-mem`,
-      name: `${n.node} memory`,
-      frac: ratioPercent(n.mem, n.maxmem) / 100,
-      right: (
-        <>
-          <b>{percent(ratioPercent(n.mem, n.maxmem))}</b> <span className="muted">{bytes(n.maxmem - n.mem)} free</span>
-        </>
-      ),
-    },
-  ]);
+  const missing = [
+    pve.data ? null : "Proxmox",
+    opn.data ? null : "OPNsense",
+    // The last good reading stays on screen while polls fail, so it needs a warning of its own.
+    pve.data && pve.status?.status === "error" ? "Proxmox (unreachable, showing its last reading)" : null,
+    opn.data && opn.status?.status === "error" ? "OPNsense (unreachable, showing its last reading)" : null,
+    opn.data && !opn.data.caddy.sites ? "Caddy (not installed, or the hub's user needs Services: Caddy)" : null,
+    // Listing services needs a privilege of its own; without it a stopped CrowdSec would go unnoticed.
+    opn.data?.services.length === 0 ? "the firewall's services (needs Status: Services)" : null,
+  ].filter((x) => x !== null);
+  return (
+    <Async q={lab} label="Loading security notices">
+      {(l) => <SecurityTab findings={l.findings} missing={[...missing, ...l.securityUnchecked]} />}
+    </Async>
+  );
+}
+
+function Network() {
+  const gw = useOpnsenseData().data?.gateways[0];
   return (
     <>
-      <PageHeader title="Homelab" />
-      <KpiRow label="Homelab summary">
-        <Kpi
-          icon="chip"
-          label="Guests running"
-          value={guests ? running : "—"}
-          unit={guests ? `/ ${guests.length}` : undefined}
-          caption={guests ? undefined : missingCaption("Proxmox", pve)}
-          glyph={
-            guests ? (
-              <SegMeter
-                lit={running}
-                total={Math.max(guests.length, 1)}
-                label={`${running} of ${guests.length} guests running`}
-              />
-            ) : undefined
-          }
-        />
-        <Kpi
-          icon="globe"
-          label="WAN latency"
-          value={gw?.delayMs != null ? gw.delayMs.toFixed(1) : "—"}
-          unit={gw?.delayMs != null ? "ms" : undefined}
-          caption={gw ? `${gw.name}, ${gw.status}` : missingCaption("OPNsense", opn)}
-        />
-        <Kpi
-          icon="list"
-          label="DHCP leases"
-          value={opn.data ? opn.data.keaLeases.length : "—"}
-          caption={opn.data ? `${opn.data.keaReservations.length} reserved` : missingCaption("OPNsense", opn)}
-        />
-        <Kpi
-          icon="cloud"
-          label="Tailscale online"
-          value={ts.data ? online : "—"}
-          unit={ts.data ? `/ ${ts.data.devices.length}` : undefined}
-          caption={ts.data ? undefined : missingCaption("Tailscale", ts)}
-          glyph={
-            ts.data ? (
-              <SegMeter
-                lit={online}
-                total={Math.max(ts.data.devices.length, 1)}
-                label={`${online} of ${ts.data.devices.length} devices online`}
-              />
-            ) : undefined
-          }
-        />
-        {printer.status && printer.status.status !== "not-configured" ? (
-          <Kpi
-            icon="printer"
-            label="Printer"
-            to="/print"
-            value={statusLabel(printer.data, printer.status.status === "error").text}
-            caption={
-              printer.data?.markers.length
-                ? printer.data.markers
-                    .map((m) => `${m.name.split(" ")[0]} ${m.level === null ? "?" : `${m.level}%`}`)
-                    .join(", ")
-                : undefined
-            }
-          />
-        ) : null}
-      </KpiRow>
-      <section className="hero" aria-labelledby="hl-t">
-        <div className="hero-head">
-          <h2 id="hl-t">Capacity and latency</h2>
-        </div>
-        {nodeRows.length ? (
-          <HBars rows={nodeRows} label="Proxmox node usage" />
-        ) : (
-          <NotConfigured what="Proxmox" vars="PROXMOX_URL PROXMOX_TOKEN_ID PROXMOX_TOKEN_SECRET" />
-        )}
-        {gw ? (
+      {gw ? (
+        <section className="hero" aria-label="Gateway latency">
           <MetricChart
             series="gateway.delay"
             host={gw.name}
             rangeMs={24 * 3_600_000}
             title={`${gw.name} latency, 24 h`}
           />
-        ) : null}
-      </section>
-      <details className="drill" open>
-        <summary>Proxmox guests and tasks</summary>
-        <Proxmox />
-      </details>
-      <details className="drill">
-        <summary>OPNsense</summary>
-        <Opnsense />
-      </details>
-      <details className="drill" open>
-        <summary>Tailscale devices</summary>
+        </section>
+      ) : null}
+      <Opnsense />
+    </>
+  );
+}
+
+export function HomelabPage() {
+  const id = useLocation().hash.slice(1);
+  const lab = useHomelab();
+  if (!isTab(id)) return <Containers />;
+  return (
+    <>
+      <PageHeader title={TITLES[id]} />
+      {id === "updates" ? (
+        <Async q={lab} label="Loading updates">
+          {(l) => <UpdatesTab updates={l.updates} />}
+        </Async>
+      ) : id === "security" ? (
+        <Security />
+      ) : id === "backups" ? (
+        <ProxmoxGate>{(p) => <BackupsSection p={p} />}</ProxmoxGate>
+      ) : id === "wake" ? (
+        <Async q={lab} label="Loading devices">
+          {(l) => <WakeSection devices={l.devices} suggestions={l.suggestions} />}
+        </Async>
+      ) : id === "nodes" ? (
+        <NodesTab />
+      ) : id === "network" ? (
+        <Network />
+      ) : (
         <Tailscale />
-      </details>
+      )}
     </>
   );
 }

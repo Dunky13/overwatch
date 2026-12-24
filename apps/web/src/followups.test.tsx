@@ -108,8 +108,8 @@ describe("errors and plan states", () => {
       execution: null,
     };
     render(<PlanReview plan={plan} dryRun busy={false} error={null} onExecute={() => undefined} />);
-    expect(screen.getByText("Dry-run complete", { selector: ".badge" })).toBeInTheDocument();
-    expect(screen.getByText(/Make a new plan/)).toBeInTheDocument();
+    expect(screen.getByText("Practice run, nothing changed", { selector: ".badge" })).toBeInTheDocument();
+    expect(screen.getByText(/Practice mode is a setting on the server/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/to confirm/)).toBeNull();
     expect(screen.getByText(/VERIFY/)).toBeInTheDocument();
   });

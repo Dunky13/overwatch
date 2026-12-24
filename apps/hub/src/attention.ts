@@ -4,13 +4,19 @@ import {
   repoPath,
   waitsForRunner,
   type AttentionItem,
+  type Finding,
+  type HomelabView,
   type HostSummary,
   type IntegrationSnapshot,
   type IntegrationStatus,
+  type PiUpdate,
   type Severity,
+  jobCancelled,
+  volumeKey,
 } from "@overwatch/protocol";
 import { compareAgentConfig } from "./configDrift.ts";
-import type { allSections } from "./integrations/daemons/hosts.ts";
+import { noRoom } from "./integrations/proxmox/index.ts";
+import { type allSections, isDiskImage, shortName } from "./integrations/daemons/hosts.ts";
 
 export const DAY_MS = 86_400_000;
 const MIN_MS = 60_000;
@@ -31,6 +37,10 @@ export type AttentionInput = {
   guestsRunningYesterday: Set<number>;
   // Daemons waiting for the owner to approve their pairing.
   pairings?: { id: string; hostname: string; code: string }[];
+  // Volumes the owner hid on the Storage page.
+  ignoredVolumes?: ReadonlySet<string>;
+  homelab?: Pick<HomelabView, "updates" | "findings">;
+  piUpdates?: PiUpdate[];
 };
 
 type Data<Id extends IntegrationSnapshot["id"]> = Extract<IntegrationSnapshot, { id: Id }>["data"];
@@ -70,6 +80,10 @@ const rank: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };
 
 const isDirty = (g: { staged: number; modified: number; untracked: number }) => g.staged + g.modified + g.untracked > 0;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const freeSpace = (g: { disk: number; maxdisk: number }) => {
+  const free = Math.max(0, g.maxdisk - g.disk);
+  return free < 1e9 ? `${Math.round(free / 1e6)} MB` : `${(free / 1e9).toFixed(1)} GB`;
+};
 const andMore = (total: number, shown: number) => (total > shown ? ` and ${total - shown} more` : "");
 const agoDays = (now: Date, iso: string) => (now.getTime() - Date.parse(iso)) / DAY_MS;
 
@@ -106,7 +120,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
       });
     }
 
-    if (!s.online) {
+    if (!s.online && !s.asleep) {
       addHost({
         id: `host-silent:${s.id}`,
         severity: "warn",
@@ -130,7 +144,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
 
     if (sections.system?.ok) {
       for (const d of sections.system.disks) {
-        if (d.totalBytes === 0) continue;
+        if (d.totalBytes === 0 || isDiskImage(d)) continue;
         const pct = (d.usedBytes / d.totalBytes) * 100;
         if (pct > 85) {
           addHost({
@@ -139,7 +153,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
             kind: "disk-full",
             title: `${s.name}: ${d.mount} is ${pct.toFixed(0)}% full`,
             detail: `${(d.usedBytes / 1e9).toFixed(1)} of ${(d.totalBytes / 1e9).toFixed(1)} GB used`,
-            source: hostSrc,
+            source: { ...hostSrc, href: "/storage" },
           });
         }
       }
@@ -196,21 +210,23 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         };
         const g = p.git;
         if (!g) continue;
+        const repo = repoPath(p);
+        const repoName = repo.split("/").filter(Boolean).at(-1) ?? p.name;
+        // An agent's worktree has a random name: say which repository it is a copy of.
+        const name = repo === p.path || repoName === p.name ? p.name : `${repoName} (copy ${p.name})`;
         if (isDirty(g) && agoDays(now, p.lastModified) > 3) {
           addHost({
             id: `dirty:${s.id}:${p.path}`,
             severity: "warn",
             kind: "uncommitted",
-            title: `${p.name}: uncommitted changes older than 3 days`,
+            title: `${name}: uncommitted changes older than 3 days`,
             detail: `${g.staged} staged, ${g.modified} modified, ${g.untracked} untracked on ${s.name}`,
             path: p.path,
             source: src,
           });
         }
-        const repo = repoPath(p);
         if (repos.has(repo)) continue;
         repos.add(repo);
-        const repoName = repo.split("/").filter(Boolean).at(-1) ?? p.name;
         const repoSrc = {
           type: "project" as const,
           id: `${s.id}:${repo}`,
@@ -243,7 +259,9 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
 
     if (sections.agentQueue?.ok) {
       for (const j of sections.agentQueue.jobs) {
-        const failed = j.state === "failed" || j.state === "error" || (j.exitCode !== null && j.exitCode !== 0);
+        const failed =
+          !jobCancelled(j.state, j.exitCode) &&
+          (j.state === "failed" || j.state === "error" || (j.exitCode !== null && j.exitCode !== 0));
         if (failed && j.finishedAt && agoDays(now, j.finishedAt) < 1) {
           addHost({
             id: `job-failed:${s.id}:${j.id}`,
@@ -251,7 +269,11 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
             kind: "agent-job-failed",
             title: `Agent job failed: ${j.title ?? `#${j.id}`}`,
             detail: `${j.project ?? "unknown project"}${j.branch ? ` @ ${j.branch}` : ""}, exit ${j.exitCode ?? "n/a"} on ${s.name}`,
-            source: { type: "job", id: `${s.id}:${j.id}`, href: "/dev" },
+            source: {
+              type: "job",
+              id: `${s.id}:${j.id}`,
+              href: `/queue?${new URLSearchParams({ job: `${s.id}:${j.id}` })}`,
+            },
           });
         }
       }
@@ -272,7 +294,11 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
             title: `Stale ${t.source} thread with uncommitted work: ${t.title ?? t.id}`,
             detail: `${proj.name} still has changes; thread idle ${agoDays(now, t.updatedAt).toFixed(0)} d`,
             path: proj.path,
-            source: { type: "thread", id: `${s.id}:${t.id}`, href: "/dev" },
+            source: {
+              type: "thread",
+              id: `${s.id}:${t.id}`,
+              href: `/projects?${new URLSearchParams({ host: s.id, path: proj.path })}`,
+            },
           });
         }
       }
@@ -288,10 +314,53 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         kind: "guest-stopped",
         title: `${g.name} (${g.vmid}) is ${g.status}, was running yesterday`,
         detail: `${g.type} on ${g.node}`,
-        source: { type: "guest", id: String(g.vmid), href: "/homelab" },
+        source: { type: "guest", id: String(g.vmid), href: `/homelab/guests/${g.vmid}` },
       });
     }
   }
+  for (const d of pve?.storage ?? []) {
+    const pct = d.total > 0 ? (d.used / d.total) * 100 : 0;
+    if (pct <= 85 || input.ignoredVolumes?.has(volumeKey.pve(d.node, d.storage))) continue;
+    add({
+      id: `disk:pve:${d.node}:${d.storage}`,
+      severity: pct > 95 ? "critical" : "warn",
+      kind: "disk-full",
+      title: `${d.storage} on ${d.node} is ${pct.toFixed(0)}% full`,
+      detail: `${((d.total - d.used) / 1e9).toFixed(0)} GB free for containers and VMs`,
+      source: { type: "integration", id: "proxmox", href: "/storage" },
+    });
+  }
+  // A container that cannot write breaks in odd ways, and its updates fail. Proxmox does not know this for VMs (0 used).
+  const tight = (pve?.guests ?? [])
+    .flatMap((g) =>
+      g.type === "lxc" && !g.template && g.maxdisk > 0 ? [{ ...g, pct: (g.disk / g.maxdisk) * 100 }] : [],
+    )
+    // A share alone misleads: 14% of a terabyte is plenty.
+    .filter((g) => noRoom(g) || (g.pct > 85 && g.maxdisk - g.disk < 10e9))
+    .toSorted((a, b) => b.pct - a.pct);
+  const [worst] = tight;
+  if (worst)
+    add({
+      id: "guest-disks",
+      // The file system keeps 5% for the system, so programs find the disk full at about 95%.
+      severity: worst.pct >= 94 ? "critical" : "warn",
+      kind: "guest-disk-full",
+      title:
+        tight.length === 1
+          ? `${worst.name} has little disk space left (${worst.pct.toFixed(0)}% full)`
+          : `${tight.length} containers have little disk space left`,
+      detail: tight.map((g) => `${g.name}: ${freeSpace(g)} free`).join(", "),
+      parts: tight.map((g) => ({
+        id: `guest-disk:${g.vmid}`,
+        severity: g.pct >= 94 ? "critical" : "warn",
+        title: `${g.name} is ${g.pct.toFixed(0)}% full`,
+        detail: `${freeSpace(g)} free`,
+      })),
+      source:
+        tight.length === 1
+          ? { type: "guest", id: String(worst.vmid), href: `/homelab/guests/${worst.vmid}` }
+          : { type: "integration", id: "proxmox", href: "/homelab" },
+    });
   if (pve) backupItems(pve, now).forEach(add);
 
   // While the printer is unreachable its stored state is stale: no state items from an old reading.
@@ -306,7 +375,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
       kind: "firmware",
       title: "OPNsense firmware updates available",
       detail: opn.firmware.message ?? opn.firmware.status,
-      source: { type: "integration", id: "opnsense", href: "/homelab" },
+      source: { type: "integration", id: "opnsense", href: "/homelab#network" },
     });
   }
   for (const g of opn?.gateways ?? []) {
@@ -317,7 +386,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         kind: "gateway-down",
         title: `Gateway ${g.name} is ${g.status}`,
         detail: `loss ${g.lossPercent ?? "?"}%`,
-        source: { type: "integration", id: "opnsense", href: "/homelab" },
+        source: { type: "integration", id: "opnsense", href: "/homelab#network" },
       });
     }
   }
@@ -335,7 +404,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
             ? `Tailscale key for ${d.hostname} has expired`
             : `Tailscale key for ${d.hostname} expires in ${Math.ceil(days)} d`,
         detail: d.keyExpiry,
-        source: { type: "integration", id: "tailscale", href: "/homelab" },
+        source: { type: "integration", id: "tailscale", href: "/homelab#tailscale" },
       });
     }
   }
@@ -395,9 +464,18 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
     if (forgesOk) ciQueueItems(f, now).forEach(add);
   }
 
+  if (input.homelab) homelabItems(input.homelab).forEach(add);
+  if (input.piUpdates) piUpdateItems(input.piUpdates).forEach(add);
+
   const k = snaps.k3s;
+  // Only a machine that is silent as well is off: a cordoned node whose machine still reports has a broken k3s.
+  const asleep = new Set(
+    input.hosts
+      .filter((h) => h.summary.asleep)
+      .flatMap((h) => [h.summary.name, h.summary.info?.hostname ?? ""].map(shortName)),
+  );
   for (const n of k?.nodes ?? []) {
-    if (!n.ready)
+    if (!n.ready && !asleep.has(shortName(n.name)))
       add({
         id: `k3s-node:${n.name}`,
         severity: "critical",
@@ -450,6 +528,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
 }
 
 const BACKUPS_HREF = "/homelab#backups";
+const UPDATES_HREF = "/homelab#updates";
 
 type Pve = NonNullable<Snapshots["proxmox"]>;
 function backupItems(pve: Pve, now: Date): AttentionItem[] {
@@ -474,28 +553,27 @@ function backupItems(pve: Pve, now: Date): AttentionItem[] {
     null,
   );
   const since = lastOk ? `last successful backup ${lastOk.slice(0, 10)}` : "no successful backup in the task history";
+  const names = new Map(pve.guests.map((g) => [g.vmid, g.name]));
+  // Unknown guests still count: a labelled possible false alarm beats silence while part of the history is unread.
+  const stale = backupsWorstFirst(b.guests.filter((g) => !g.lastOkAt || agoDays(now, g.lastOkAt) > BACKUP_STALE_DAYS));
+  const partial = b.guests.some((g) => !g.known) ? " (history incomplete)" : "";
   if (!b.jobs.some((j) => j.enabled)) {
     out.push({
       id: "backups-no-enabled-job",
       severity: "critical",
       kind: "backups",
-      title: b.jobs.length === 0 ? "No backup job is configured" : "Every backup job is disabled",
-      detail: `${plural(b.jobs.length, "job")} in Proxmox; ${since}`,
+      title: b.jobs.length === 0 ? "No backup job is configured" : "Backups are switched off",
+      detail: `${stale.length} of ${b.guests.length} containers and VMs have no recent backup${partial}; ${since}`,
       source,
     });
-  }
-  const names = new Map(pve.guests.map((g) => [g.vmid, g.name]));
-  // Unknown guests still count: a labelled possible false alarm beats silence while part of the history is unread.
-  const stale = backupsWorstFirst(b.guests.filter((g) => !g.lastOkAt || agoDays(now, g.lastOkAt) > BACKUP_STALE_DAYS));
-  const partial = b.guests.some((g) => !g.known) ? " (history incomplete)" : "";
-  if (stale.length > 0) {
+  } else if (stale.length > 0) {
     const shown = stale.slice(0, 4).map((g) => names.get(g.vmid) ?? String(g.vmid));
     const more = andMore(stale.length, shown.length);
     out.push({
       id: "backups-stale",
       severity: "warn",
       kind: "backups",
-      title: `${stale.length} guest${stale.length === 1 ? " has" : "s have"} no backup from the last ${BACKUP_STALE_DAYS} days`,
+      title: `${stale.length} ${stale.length === 1 ? "container or VM has" : "containers and VMs have"} no backup from the last ${BACKUP_STALE_DAYS} days`,
       detail: `${shown.join(", ")}${more}${partial}`,
       source,
     });
@@ -512,7 +590,7 @@ function backupItems(pve: Pve, now: Date): AttentionItem[] {
       id: "backups-guest-failed",
       severity: "warn",
       kind: "backups",
-      title: `The last backup of ${plural(failed.length, "guest")} failed`,
+      title: `The last backup of ${failed.length} ${failed.length === 1 ? "container or VM" : "containers and VMs"} failed`,
       detail: `${shown.join(", ")}${more}${partial}`,
       source,
     });
@@ -645,4 +723,111 @@ function ciQueueItems(f: ForgeData, now: Date): AttentionItem[] {
     }
   }
   return out;
+}
+
+const FINDING_TITLES: Record<Finding["kind"], (n: number) => string> = {
+  open: (n) => `${n} sites have no access list`,
+  "dead-route": (n) => `${n} sites point at nothing`,
+  privileged: (n) => `${n} containers are privileged`,
+  identity: (n) => `${n} containers do not follow the address plan`,
+  autostart: (n) => `${n} containers do not start at boot`,
+  service: (n) => `${n} security services are stopped on the firewall`,
+  host: (n) => `${n} security notices on your machines`,
+};
+
+const PI_UPDATES_HREF = "/cluster#updates";
+
+function piUpdateItems(pis: PiUpdate[]): AttentionItem[] {
+  const items: AttentionItem[] = pis
+    .filter((p) => p.job?.state === "failed")
+    .map((p) => ({
+      id: `pi-update-failed:${p.hostId}`,
+      severity: "warn",
+      kind: "pi-update-failed",
+      title: `${p.name}: installing updates failed`,
+      detail: "The log on the Cluster page says why. Updating again first finishes anything that was cut off.",
+      host: { id: p.hostId, name: p.name },
+      source: { type: "integration", id: "daemons", href: PI_UPDATES_HREF },
+    }));
+  // What a sleeping Pi reported before it went off cannot be acted on now, and one that is already on its way is in hand.
+  const open = pis.flatMap((p) =>
+    p.check?.ok &&
+    p.check.security > 0 &&
+    !p.asleep &&
+    !(p.job?.state === "running" || (p.job?.state === "waiting" && !p.blocked))
+      ? [{ name: p.name, security: p.check.security }]
+      : [],
+  );
+  if (open.length > 0)
+    items.push({
+      id: "pi-security-updates",
+      severity: "warn",
+      kind: "pi-security-updates",
+      title: `Security updates waiting on ${open.length === 1 ? open[0]?.name : plural(open.length, "Raspberry Pi")}`,
+      detail: open
+        .toSorted((a, b) => b.security - a.security)
+        .map((p) => `${p.name} (${p.security})`)
+        .join(", "),
+      source: { type: "integration", id: "daemons", href: PI_UPDATES_HREF },
+    });
+  return items;
+}
+
+// One item per kind: a list of fifteen open sites belongs on the Security tab, not in the attention list.
+function homelabItems({ updates, findings }: Pick<HomelabView, "updates" | "findings">): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  const names = (l: string[]) => l.slice(0, 3).join(", ") + andMore(l.length, 3);
+  for (const [kind, title] of Object.entries(FINDING_TITLES)) {
+    const open = findings.filter((f) => f.kind === kind && !f.acknowledged);
+    const [first] = open;
+    if (!first) continue;
+    items.push({
+      id: `homelab:${kind}`,
+      severity: open.some((f) => f.severity === "warn") ? "warn" : "info",
+      kind: `homelab-${kind}`,
+      title: open.length === 1 ? first.title : title(open.length),
+      detail: open.length === 1 ? first.detail : names([...new Set(open.map((f) => f.subject))]),
+      parts: open.map((f) => ({ id: f.key, severity: f.severity, title: f.title, detail: f.detail })),
+      source: {
+        type: "integration",
+        id: kind === "open" || kind === "dead-route" ? "opnsense" : kind === "host" ? "daemons" : "proxmox",
+        // Opens the notice itself, or the group when there are more.
+        href: `/homelab?show=${kind}#security`,
+      },
+    });
+  }
+  const security = updates.guests.filter((g) => (g.os?.security ?? 0) > 0);
+  if (security.length > 0)
+    items.push({
+      id: "homelab:security-updates",
+      severity: "warn",
+      kind: "guest-security-updates",
+      title: `Security updates waiting in ${plural(security.length, "container")}`,
+      detail: names(
+        security
+          .toSorted((a, b) => (b.os?.security ?? 0) - (a.os?.security ?? 0))
+          .map((g) => `${g.name} (${g.os?.security})`),
+      ),
+      source: { type: "integration", id: "proxmox", href: UPDATES_HREF },
+    });
+  const apps = updates.guests.filter((g) => g.appUpdate);
+  if (apps.length > 0)
+    items.push({
+      id: "homelab:app-updates",
+      severity: "info",
+      kind: "guest-app-updates",
+      title: `${plural(apps.length, "app")} can be updated`,
+      detail: names(apps.map((g) => `${g.name} to ${g.latest?.version}`)),
+      source: { type: "integration", id: "proxmox", href: UPDATES_HREF },
+    });
+  for (const u of updates.unchecked)
+    items.push({
+      id: `homelab:unchecked:${u.node}`,
+      severity: "info",
+      kind: "guest-updates-unchecked",
+      title: `Updates on ${u.node} are not checked`,
+      detail: `${plural(u.guests, "running container")}. ${u.reason}`,
+      source: { type: "integration", id: "proxmox", href: UPDATES_HREF },
+    });
+  return items;
 }

@@ -82,6 +82,14 @@ describe("queue.reorder", () => {
     expect(q.jobs.find((j) => j.id === 3)).toMatchObject({ kind: "lease", canReorder: true, queuePosition: 2 });
   });
 
+  it("names a machine that could not read its queue, instead of showing none", async () => {
+    const { app, report } = await world();
+    const unread = async () => QueueList.parse((await app.inject({ method: "GET", url: "/api/queue" })).json()).unread;
+    expect(await unread()).toEqual([]);
+    await report({ ok: false, error: "agent-heavy: locked" });
+    expect(await unread()).toMatchObject([{ hostName: "mbp", error: "agent-heavy: locked" }]);
+  });
+
   it("keeps the overview job counts to command jobs, not leases", async () => {
     const { app } = await world();
     const o = (await app.inject({ method: "GET", url: "/api/overview" })).json();

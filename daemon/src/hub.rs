@@ -164,6 +164,8 @@ fn pinned_tls(ca: &Path) -> Result<Arc<rustls::ClientConfig>, String> {
 #[derive(Debug, Default, PartialEq)]
 pub struct ReportReply {
     pub update_available: bool,
+    /// The owner pressed "Update now".
+    pub update_now: bool,
     /// A job the hub hands this host with the response (skill settings), as raw JSON.
     pub job: Option<Value>,
 }
@@ -172,6 +174,7 @@ pub fn parse_report_response(body: &str) -> ReportReply {
     let Ok(v) = serde_json::from_str::<Value>(body) else { return ReportReply::default() };
     ReportReply {
         update_available: v.get("updateAvailable").and_then(Value::as_bool).unwrap_or(false),
+        update_now: v.get("updateNow").and_then(Value::as_bool).unwrap_or(false),
         job: v.get("job").filter(|j| j.is_object()).cloned(),
     }
 }
@@ -183,6 +186,8 @@ mod tests {
     #[test]
     fn report_response_tolerates_old_hubs() {
         assert!(parse_report_response(r#"{"updateAvailable":true}"#).update_available);
+        assert!(!parse_report_response(r#"{"updateAvailable":true}"#).update_now);
+        assert!(parse_report_response(r#"{"updateAvailable":true,"updateNow":true}"#).update_now);
         assert_eq!(parse_report_response(r#"{"updateAvailable":false}"#), ReportReply::default());
         assert_eq!(parse_report_response(""), ReportReply::default());
         assert_eq!(parse_report_response("ok"), ReportReply::default());

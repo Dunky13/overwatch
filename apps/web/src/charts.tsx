@@ -11,84 +11,6 @@ export function niceMax(v: number, integral = false): number {
   return steps.find((m) => m >= v * (1 - 1e-9)) ?? 10 * mag;
 }
 
-export type Group = { key: string; label: string; values: { name: string; v: number | null }[] };
-
-// Time-bucket bar chart with one bar per host (host colour). Hover or focus a bucket for exact values.
-export function GroupedBars({
-  groups,
-  hosts,
-  format,
-  max,
-  label,
-}: {
-  groups: Group[];
-  hosts: string[];
-  format: (v: number) => string;
-  max: number;
-  label: string;
-}) {
-  const [active, setActive] = useState<number | null>(null);
-  const g = active === null ? null : groups[active];
-  return (
-    <div className="bars-chart">
-      <div className="bars-y mono small" aria-hidden="true">
-        <span>{format(max)}</span>
-        <span>{format(max / 2)}</span>
-        <span>0</span>
-      </div>
-      <div className="bars-plot" role="group" aria-label={label} onPointerLeave={() => setActive(null)}>
-        <div className="bars-grid" aria-hidden="true" />
-        {groups.map((gr, i) => (
-          <div
-            key={gr.key}
-            className={`bars-group${active === i ? " is-active" : ""}`}
-            tabIndex={0}
-            role="img"
-            aria-label={`${gr.label}: ${gr.values.map((v) => `${v.name} ${v.v === null ? "no data" : format(v.v)}`).join(", ")}`}
-            onPointerEnter={() => setActive(i)}
-            onFocus={() => setActive(i)}
-            onBlur={() => setActive(null)}
-          >
-            {hosts.map((h) => {
-              const v = gr.values.find((x) => x.name === h)?.v ?? null;
-              return (
-                <span
-                  key={h}
-                  className="bar"
-                  style={{
-                    height: `${v === null ? 0 : Math.max(2, Math.min(100, (v / max) * 100))}%`,
-                    background: identity(h).color,
-                  }}
-                />
-              );
-            })}
-          </div>
-        ))}
-        {g ? (
-          <div
-            className="bars-tip"
-            style={{ left: `${Math.min(Math.max(((active ?? 0) + 0.5) / groups.length, 0.18), 0.82) * 100}%` }}
-            role="status"
-          >
-            <strong>{g.label}</strong>
-            {g.values.map((v) => (
-              <span key={v.name} className="tip-row">
-                <HostMark name={v.name} size={12} />
-                {v.name}
-                <b className="mono">{v.v === null ? "n/a" : format(v.v)}</b>
-              </span>
-            ))}
-          </div>
-        ) : null}
-      </div>
-      <div className="bars-x mono small" aria-hidden="true">
-        <span>{groups[0]?.label}</span>
-        <span>{groups[groups.length - 1]?.label}</span>
-      </div>
-    </div>
-  );
-}
-
 export type StackGroup = {
   key: string;
   label: string;
@@ -147,7 +69,7 @@ export function StackedBars({
                 {gr.segs
                   .filter((s) => s.v > 0)
                   .map((s) => (
-                    <span key={s.name} style={{ flexGrow: s.v, background: s.color }} />
+                    <span key={s.name} style={{ flexGrow: s.v, backgroundColor: s.color }} />
                   ))}
               </div>
             ) : null}
@@ -242,15 +164,3 @@ export function HBars({ rows, label }: { rows: HRow[]; label: string }) {
     </ul>
   );
 }
-
-// Small legend: host mark + name.
-export const HostLegend = ({ hosts }: { hosts: string[] }) => (
-  <ul className="legend">
-    {hosts.map((h) => (
-      <li key={h}>
-        <HostMark name={h} size={14} />
-        {h}
-      </li>
-    ))}
-  </ul>
-);

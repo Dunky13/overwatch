@@ -4,8 +4,8 @@ import type { z } from "zod";
 import type { EnrolHostResponse } from "@overwatch/protocol";
 import { errorMessage } from "../api.ts";
 import { sentence } from "../format.ts";
-import { Kpi, KpiRow, SegMeter } from "../kpi.tsx";
-import { useAlerts, useEnrolHost, useHealth, useHosts, useIntegrations, useSendTestAlert } from "../queries.ts";
+import { useAlerts, useEnrolHost, useHealth, useIntegrations, useSendTestAlert } from "../queries.ts";
+import { useTheme } from "../theme.ts";
 import { DiscoveredStrip, NotMonitored, RoleChips, ROLES } from "../onboarding.tsx";
 import { Async, Badge, CopyButton, PageHeader, Section, Time } from "../ui.tsx";
 
@@ -76,7 +76,7 @@ function Enrol() {
         </p>
         <pre className="mono small">{daemonConfig(window.location.origin, done.host.roles, done.host.executor)}</pre>
         <p className="muted">
-          3. The host appears under <Link to="/hosts">Hosts</Link> after its first report.
+          3. The host appears under <Link to="/hosts">Machines</Link> after its first report.
         </p>
         <p>
           <button type="button" className="btn" onClick={() => m.reset()}>
@@ -215,33 +215,35 @@ export function PhoneAlerts() {
   );
 }
 
-function SettingsKpis() {
-  const q = useIntegrations();
-  const health = useHealth();
-  const hosts = useHosts();
-  const list = q.data?.integrations ?? [];
-  const ok = list.filter((i) => i.status === "ok").length;
+const THEMES = [
+  ["dark", "Dark"],
+  ["light", "Light"],
+  ["system", "Follow the device"],
+] as const;
+
+function Appearance() {
+  const [theme, setTheme] = useTheme();
   return (
-    <KpiRow label="Settings summary">
-      <Kpi
-        icon="cloud"
-        label="Integrations ok"
-        value={q.data ? ok : "—"}
-        unit={q.data ? `/ ${list.length}` : undefined}
-        glyph={
-          q.data ? (
-            <SegMeter lit={ok} total={Math.max(list.length, 1)} label={`${ok} of ${list.length} integrations ok`} />
-          ) : undefined
-        }
-      />
-      <Kpi icon="host" label="Hosts" value={hosts.data ? hosts.data.hosts.length : "—"} caption="enrolled" />
-      <Kpi
-        icon="gauge"
-        label="Hub"
-        value={health.data ? `v${health.data.version}` : "—"}
-        caption={health.data ? health.data.gitSha.slice(0, 7) : health.isError ? "version unavailable" : undefined}
-      />
-    </KpiRow>
+    <div className="seg" role="group" aria-label="Theme">
+      {THEMES.map(([id, label]) => (
+        <button key={id} type="button" aria-pressed={theme === id} onClick={() => setTheme(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function HubVersion() {
+  const health = useHealth();
+  return (
+    <p className="muted small group">
+      {health.data
+        ? `Overwatch ${health.data.version} (${health.data.gitSha.slice(0, 7)})`
+        : health.isError
+          ? "Overwatch version unavailable"
+          : null}
+    </p>
   );
 }
 
@@ -250,51 +252,40 @@ export function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" />
-      <SettingsKpis />
-      <Section title="Integrations">
+      <Section title="Appearance">
+        <Appearance />
+      </Section>
+      <Section title="Connections">
         <Async q={q} label="Loading integrations">
           {({ integrations }) => (
-            <table className="rtable">
-              <thead>
-                <tr>
-                  <th scope="col">Integration</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Last poll</th>
-                  <th scope="col">Detail</th>
-                </tr>
-              </thead>
-              <tbody>
-                {integrations.map((i) => (
-                  <tr key={i.id}>
-                    <th scope="row" data-label="Integration">
-                      {i.name}
-                      <span className="muted small block">every {i.pollIntervalSec}s</span>
-                    </th>
-                    <td data-label="Status">
-                      <Badge tone={i.status === "ok" ? "ok" : i.status === "error" ? "bad" : "muted"}>
-                        {i.status === "not-configured" ? "Not configured" : i.status === "ok" ? "OK" : "Error"}
-                      </Badge>
-                    </td>
-                    <td data-label="Last poll">
-                      <Time iso={i.lastPollAt} />
-                    </td>
-                    <td data-label="Detail">
+            <ul className="rows">
+              {integrations.map((i) => (
+                <li key={i.id} className="row pair-row">
+                  <span className="row-main">
+                    <strong>{i.name}</strong>
+                    <span className="muted small">
                       {i.status === "not-configured" ? (
-                        <span className="mono small">
-                          {i.reason === "not started"
-                            ? "Waiting for the first poll."
-                            : sentence(i.reason ?? "Missing configuration")}
-                        </span>
-                      ) : i.lastError ? (
-                        <span className="mono small">{i.lastError}</span>
+                        i.reason === "not started" ? (
+                          "Waiting for the first poll."
+                        ) : (
+                          sentence(i.reason ?? "Missing configuration")
+                        )
                       ) : (
-                        <span className="muted">Healthy</span>
+                        <>
+                          {i.lastError ? `${i.lastError}. ` : null}Read <Time iso={i.lastPollAt} />, every{" "}
+                          {i.pollIntervalSec} s
+                        </>
                       )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                    </span>
+                  </span>
+                  <span className="pair-end">
+                    <Badge tone={i.status === "ok" ? "ok" : i.status === "error" ? "bad" : "muted"}>
+                      {i.status === "not-configured" ? "Not set up" : i.status === "ok" ? "OK" : "Error"}
+                    </Badge>
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
         </Async>
       </Section>
@@ -302,7 +293,7 @@ export function SettingsPage() {
         <PhoneAlerts />
       </Section>
       <DiscoveredStrip />
-      <Section title="Add a host" aside={<span className="muted small">Run on the machine</span>}>
+      <Section title="Add a machine" aside={<span className="muted small">Run on the machine</span>}>
         <p className="muted">
           The hub serves an installer. Run this on the host; it installs the signed daemon, pairs with this hub and
           shows a code to approve above.
@@ -318,6 +309,7 @@ export function SettingsPage() {
           <Enrol />
         </details>
       </Section>
+      <HubVersion />
     </>
   );
 }

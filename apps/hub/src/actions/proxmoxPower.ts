@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { updatingGuests } from "../jobs.ts";
 import { ProxmoxResources } from "../integrations/proxmox/index.ts";
 import { defineAction, notConfigured, PlanError, requireHttp } from "./types.ts";
 
@@ -6,6 +7,8 @@ const Input = z.object({
   vmid: z.number().int().min(100).max(999_999_999),
   op: z.enum(["start", "shutdown", "reboot"]),
 });
+
+const VERB = { start: "Start", shutdown: "Shut down", reboot: "Restart" } as const;
 
 export const proxmoxPower = defineAction({
   id: "proxmox.power",
@@ -21,10 +24,12 @@ export const proxmoxPower = defineAction({
       throw new PlanError(`guest ${input.vmid} not found`, 404);
     if (g.template === 1) throw new PlanError(`${input.vmid} is a template`);
     const name = g.name ?? String(input.vmid);
+    if (updatingGuests(ctx.db).has(input.vmid))
+      throw new PlanError(`${name} is being updated now. Wait until that is done, or it may break halfway.`, 409);
     const warnings: string[] = [];
     if (input.op === "start" && g.status === "running") warnings.push(`${name} is already running.`);
     if (input.op !== "start" && g.status !== "running") warnings.push(`${name} is ${g.status}, not running.`);
-    const description = `${input.op} ${g.type} ${input.vmid} (${name}) on ${g.node}`;
+    const description = `${VERB[input.op]} ${name} (${g.type === "lxc" ? "LXC" : "VM"} ${input.vmid} on ${g.node})`;
     return {
       title: description,
       confirm: name,

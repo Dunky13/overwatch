@@ -165,6 +165,13 @@ describe("queue page", () => {
     expect(within(kpis).getByText("Queued").closest("li")).toHaveTextContent(/Queued\s*0/);
   });
 
+  it("calls a cancelled job Cancelled and leaves it out of the failures", async () => {
+    renderQueue({ jobs: [{ ...job(22, "stopped build"), state: "done", exitCode: 130 }], lanes: [lane("h1")] });
+    expect((await screen.findAllByText(/^Cancelled/)).length).toBeGreaterThan(0);
+    const kpis = screen.getByRole("list", { name: "Queue summary" });
+    expect(within(kpis).getByText("Failed 24 h").closest("li")).toHaveTextContent(/Failed 24 h\s*0/);
+  });
+
   it("labels lane-row leases, ignores held leases and paused jobs in Running and Hosts busy", async () => {
     const paused = { ...job(21, "paused build"), state: "paused", exitCode: null, finishedAt: null, lane: "default" };
     renderQueue({
@@ -223,6 +230,11 @@ describe("jobKind", () => {
     for (const s of ["queued", "stashed"]) expect(jobKind(s, null)).toBe("waiting");
     for (const s of ["done", "released", "expired", "dropped"]) expect(jobKind(s, null)).toBe("done");
     expect(jobKind("done", 1)).toBe("failed");
+    // Cancelled is finished, not failed; killed from outside (143) or called failed by the queue still is.
+    expect(jobKind("done", 130)).toBe("done");
+    expect(jobKind("cancelled", null)).toBe("done");
+    expect(jobKind("done", 143)).toBe("failed");
+    expect(jobKind("failed", 130)).toBe("failed");
   });
 });
 

@@ -27,6 +27,10 @@ const ALWAYS_PUSH = new Set(["printer3d-finished"]);
 /** The identity an alert is tracked by: the item's group when it has one (e.g. a workload's pods), else its id. */
 export const alertKey = (i: AttentionItem): string => i.group ?? i.id;
 
+/** A summarizing item alerts per part: the fourth open site is news, even while the first three are known. */
+const split = (i: AttentionItem): AttentionItem[] =>
+  i.parts?.map((p) => ({ ...i, ...p, id: `${i.id}:${p.id}`, parts: undefined })) ?? [i];
+
 /** Items keyed for alerting; of several with one key the most severe stands for the group. */
 export function keyed(items: AttentionItem[]): AttentionItem[] {
   const out = new Map<string, AttentionItem>();
@@ -115,9 +119,9 @@ export async function runAlerts(deps: {
   const { db, now, status } = deps;
   status.lastRunAt = now.toISOString();
   const items = keyed(
-    deps.items.filter(
-      (i) => !DASHBOARD_ONLY.has(i.kind) && (ALWAYS_PUSH.has(i.kind) || atLeast(i.severity, deps.minSeverity)),
-    ),
+    deps.items
+      .flatMap(split)
+      .filter((i) => !DASHBOARD_ONLY.has(i.kind) && (ALWAYS_PUSH.has(i.kind) || atLeast(i.severity, deps.minSeverity))),
   );
   const { due, rows } = planAlerts(items, db.select().from(alertState).all(), now);
   const note = compose(due, deps.publicUrl, now);

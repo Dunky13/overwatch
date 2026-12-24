@@ -1,20 +1,22 @@
-import { NavLink, Outlet, Route, Routes, useLocation } from "react-router";
-import { useEffect, useRef, useState } from "react";
-import { useDismissable } from "./dismiss.ts";
-import { useIsFetching, useQueryClient } from "@tanstack/react-query";
+import { Link, Navigate, Outlet, Route, Routes, useLocation, useSearchParams } from "react-router";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { z } from "zod";
 import { Icon } from "./icons.tsx";
 import { ApiFailure } from "./api.ts";
 import { useLiveEvents, type Live } from "./events.ts";
-import { useMe } from "./queries.ts";
-import { useTheme } from "./theme.ts";
+import { needsLook } from "./guestUpdates.ts";
+import { AREAS, locate } from "./nav.ts";
+import { useHomelab, useMe } from "./queries.ts";
+import { Search } from "./search.tsx";
 import { ErrorState, Loading } from "./ui.tsx";
 import { ActionsPage } from "./pages/Actions.tsx";
 import { ClusterPage } from "./pages/Cluster.tsx";
 import { DevPage } from "./pages/Dev.tsx";
 import { HomelabPage } from "./pages/Homelab.tsx";
+import { GuestPage } from "./pages/HomelabGuest.tsx";
 import { HostDetailPage, HostsPage } from "./pages/Hosts.tsx";
 import { MetricsPage } from "./pages/Metrics.tsx";
-import { MorePage } from "./pages/More.tsx";
+import { NewContainerPage } from "./pages/NewContainer.tsx";
 import { OverviewPage } from "./pages/Overview.tsx";
 import { UsagePage } from "./pages/Usage.tsx";
 import { TracesPage } from "./pages/Traces.tsx";
@@ -22,28 +24,10 @@ import { QueuePage } from "./pages/Queue.tsx";
 import { StoragePage } from "./pages/Storage.tsx";
 import { PrintPage } from "./pages/Print.tsx";
 import { ScanPage } from "./pages/Scan.tsx";
+import { ProjectPage } from "./pages/Project.tsx";
 import { ProjectsPage } from "./pages/Projects.tsx";
 import { SettingsPage } from "./pages/Settings.tsx";
 import { SkillsPage } from "./pages/Skills.tsx";
-
-export const NAV = [
-  { to: "/", label: "Overview", end: true, tab: true },
-  { to: "/hosts", label: "Hosts", tab: true },
-  { to: "/projects", label: "Projects", tab: true },
-  { to: "/queue", label: "Queue" },
-  { to: "/storage", label: "Storage" },
-  { to: "/homelab", label: "Homelab", tab: true },
-  { to: "/dev", label: "Dev" },
-  { to: "/usage", label: "Usage" },
-  { to: "/cluster", label: "Cluster", more: true },
-  { to: "/skills", label: "Skills", more: true },
-  { to: "/traces", label: "Traces", more: true },
-  { to: "/metrics", label: "Metrics", more: true },
-  { to: "/actions", label: "Actions", more: true },
-  { to: "/print", label: "Print", more: true },
-  { to: "/scan", label: "Scan", more: true },
-  { to: "/settings", label: "Settings", more: true },
-] as const;
 
 function SignIn() {
   return (
@@ -59,63 +43,51 @@ function SignIn() {
 
 const LIVE_LABEL: Record<Live, string> = { connecting: "Connecting", live: "Live", offline: "Offline" };
 
-function Clock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 15_000);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <time className="clock mono" dateTime={now.toISOString()}>
-      {now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-    </time>
-  );
-}
-
-const MORE_PATHS: string[] = NAV.filter((n) => !("tab" in n)).map((n) => n.to);
+const FromState = z.object({ from: z.string() });
 
 function Shell() {
-  const [theme, cycleTheme] = useTheme();
   const live = useLiveEvents(true);
-  const qc = useQueryClient();
-  const { pathname } = useLocation();
+  const { pathname, search, hash, state } = useLocation();
+  const plan = new URLSearchParams(search).get("plan");
+  // Projects and the page of one project share a path. The filters of the list must not move focus.
+  const project = new URLSearchParams(search).has("path") ? search : null;
   const main = useRef<HTMLElement>(null);
-  const isFetching = useIsFetching();
-  const moreMenu = useDismissable(pathname);
+  const strip = useRef<HTMLElement>(null);
+  const [searching, setSearching] = useState(false);
+  const lab = useHomelab();
+  // A plan is a step in what you were doing, so its page keeps the place it was opened from.
+  const from = FromState.safeParse(state).data?.from;
+  const here = locate(pathname === "/actions" && from ? from : `${pathname}${hash}`);
+  const page = here?.page.to;
+  const label = here?.page.label;
   // Move focus to the page on route change so keyboard and screen reader users land in the content.
-  useEffect(() => {
+  // A layout effect: it runs before the page's own effects, which may scroll to what a link points at.
+  useLayoutEffect(() => {
     main.current?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
-  }, [pathname]);
-  const tools = (
-    <div className="tools">
-      <span className={`live live-${live}`} role="status">
-        <span className="live-dot" aria-hidden="true" />
-        {LIVE_LABEL[live]}
-      </span>
-      <Clock />
-      <button
-        type="button"
-        className={`icon-btn${isFetching ? " spinning" : ""}`}
-        onClick={() => void qc.invalidateQueries()}
-        aria-label="Refresh data"
-      >
-        <Icon name="refresh" size={15} />
-      </button>
-      <button
-        type="button"
-        className="icon-btn"
-        onClick={cycleTheme}
-        aria-label={`Theme: ${theme}. Switch theme`}
-        title={`Theme: ${theme}`}
-      >
-        <Icon name="sun" size={15} />
-        <span className="icon-btn-text">{theme === "system" ? "Auto" : theme === "light" ? "Light" : "Dark"}</span>
-      </button>
-    </div>
-  );
-  const primary = NAV.filter((n) => !("more" in n));
-  const more = NAV.filter((n) => "more" in n);
+  }, [pathname, page, plan, project]);
+  useEffect(() => {
+    document.title = label && page !== "/" ? `${label} · Overwatch` : "Overwatch";
+    // On phones the strip scrolls sideways: keep the current section in view.
+    const current = strip.current?.querySelector<HTMLElement>("[aria-current]");
+    if (strip.current && current)
+      strip.current.scrollLeft = current.offsetLeft - (strip.current.clientWidth - current.offsetWidth) / 2;
+  }, [page, label]);
+  const counts: Record<string, number | undefined> = {
+    "/homelab#updates": lab.data?.updates.guests.filter(needsLook).length,
+    "/homelab#security": lab.data?.findings.filter((f) => !f.acknowledged).length,
+  };
+  const areas = AREAS.map((a) => (
+    <Link
+      key={a.label}
+      to={a.pages[0].to}
+      className={a === here?.area ? "active" : undefined}
+      aria-current={a === here?.area ? (a.pages[0] === here.page ? "page" : "true") : undefined}
+    >
+      <Icon name={a.icon} size={18} />
+      {a.label}
+    </Link>
+  ));
   return (
     <div className="shell">
       <a className="skip" href="#main">
@@ -123,43 +95,39 @@ function Shell() {
       </a>
       <header className="topbar">
         <div className="topbar-in">
-          <span className="brand">
+          <Link to="/" className="brand" aria-label="Overwatch, home">
             <span className="brand-mark" aria-hidden="true" />
             Overwatch
-          </span>
+          </Link>
           <nav className="topnav" aria-label="Main">
-            <ul>
-              {primary.map((n) => (
-                <li key={n.to}>
-                  <NavLink to={n.to} end={"end" in n ? n.end : false}>
-                    {n.label}
-                  </NavLink>
-                </li>
-              ))}
-              <li>
-                <details className="more-menu" ref={moreMenu}>
-                  <summary className={more.some((m) => m.to === pathname) ? "active" : ""}>More</summary>
-                  <ul>
-                    {more.map((n) => (
-                      <li key={n.to}>
-                        <NavLink
-                          to={n.to}
-                          onClick={() => {
-                            if (moreMenu.current) moreMenu.current.open = false;
-                          }}
-                        >
-                          {n.label}
-                        </NavLink>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              </li>
-            </ul>
+            {areas}
           </nav>
-          {tools}
+          <div className="tools">
+            <span className={`live live-${live}`} role="status">
+              <span className="live-dot" aria-hidden="true" />
+              {LIVE_LABEL[live]}
+            </span>
+            <button type="button" className="search-btn" onClick={() => setSearching(true)} aria-keyshortcuts="Meta+K">
+              <Icon name="search" size={16} />
+              Search <kbd aria-hidden="true">⌘K</kbd>
+            </button>
+          </div>
         </div>
       </header>
+      {here && here.area.pages.length > 1 ? (
+        <nav className="subnav" aria-label={here.area.label} ref={strip}>
+          <ul>
+            {here.area.pages.map((p) => (
+              <li key={p.to}>
+                <Link to={p.to} aria-current={p === here.page ? "page" : undefined}>
+                  {p.label}
+                  {counts[p.to] ? <span className="subnav-count"> {counts[p.to]}</span> : null}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      ) : null}
       <main id="main" ref={main} tabIndex={-1}>
         {import.meta.env.VITE_DEMO === "1" ? (
           <p className="banner banner-info small" role="note">
@@ -168,18 +136,19 @@ function Shell() {
         ) : null}
         <Outlet />
       </main>
-      <nav className="tabbar" aria-label="Primary">
-        {NAV.filter((n) => "tab" in n).map((n) => (
-          <NavLink key={n.to} to={n.to} end={"end" in n ? n.end : false}>
-            {n.label}
-          </NavLink>
-        ))}
-        <NavLink to="/more" className={({ isActive }) => (isActive || MORE_PATHS.includes(pathname) ? "active" : "")}>
-          More
-        </NavLink>
+      <nav className="tabbar" aria-label="Main, bottom">
+        {areas}
       </nav>
+      <Search open={searching} setOpen={setSearching} />
     </div>
   );
+}
+
+// Alerts, search and Home have always pointed at a project with `?host=&path=`.
+function Projects() {
+  const [params] = useSearchParams();
+  const path = params.get("path");
+  return path ? <ProjectPage host={params.get("host")} path={path} /> : <ProjectsPage />;
 }
 
 export function App() {
@@ -193,12 +162,14 @@ export function App() {
         <Route index element={<OverviewPage />} />
         <Route path="hosts" element={<HostsPage />} />
         <Route path="hosts/:id" element={<HostDetailPage />} />
-        <Route path="projects" element={<ProjectsPage />} />
+        <Route path="projects" element={<Projects />} />
         <Route path="usage" element={<UsagePage />} />
         <Route path="traces" element={<TracesPage />} />
         <Route path="queue" element={<QueuePage />} />
         <Route path="storage" element={<StoragePage />} />
         <Route path="homelab" element={<HomelabPage />} />
+        <Route path="homelab/new" element={<NewContainerPage />} />
+        <Route path="homelab/guests/:vmid" element={<GuestPage />} />
         <Route path="cluster" element={<ClusterPage />} />
         <Route path="dev" element={<DevPage />} />
         <Route path="skills" element={<SkillsPage />} />
@@ -207,14 +178,16 @@ export function App() {
         <Route path="print" element={<PrintPage />} />
         <Route path="scan" element={<ScanPage />} />
         <Route path="settings" element={<SettingsPage />} />
-        <Route path="more" element={<MorePage />} />
+        <Route path="more" element={<Navigate to="/" replace />} />
         <Route
           path="*"
           element={
-            <main id="main" className="notfound">
+            <div className="notfound">
               <h1>Not found</h1>
-              <p className="muted">No such page.</p>
-            </main>
+              <p className="muted">
+                No such page. Go to <Link to="/">Home</Link>, or use Search.
+              </p>
+            </div>
           }
         />
       </Route>

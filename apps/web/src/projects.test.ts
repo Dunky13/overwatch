@@ -47,6 +47,13 @@ describe("byRepo", () => {
     ]);
   });
 
+  it("puts folders outside git after the projects", () => {
+    expect(byRepo([p("/a-leftover", null), p("/z-project", [])]).map((r) => r.path)).toEqual([
+      "/z-project",
+      "/a-leftover",
+    ]);
+  });
+
   it("groups worktrees whose main checkout was not scanned, by the daemon's main checkout", () => {
     const repos = byRepo([
       p("/t3/wt/x-1", ["/elsewhere/x", "/t3/wt/x-2"], "h1", "/elsewhere/x"),

@@ -1,4 +1,4 @@
-use crate::config::Role;
+use crate::config::{Config, Role};
 use crate::util::{find_bin, iso_from_unix, run_cmd};
 use serde::Serialize;
 use sysinfo::System;
@@ -20,6 +20,8 @@ pub struct HostInfo {
     collectors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     report_interval_sec: Option<u64>,
+    /// False: updates are switched off in daemon.toml, or this build has no release key.
+    auto_update: bool,
 }
 
 impl HostInfo {
@@ -27,7 +29,7 @@ impl HostInfo {
         &self.hostname
     }
 
-    pub fn gather(roles: &[Role], collectors: Vec<String>, report_interval_sec: Option<u64>) -> HostInfo {
+    pub fn gather(cfg: &Config, collectors: Vec<String>, report_interval_sec: Option<u64>) -> HostInfo {
         let mut sys = System::new();
         sys.refresh_memory();
         HostInfo {
@@ -41,9 +43,10 @@ impl HostInfo {
             mem_total_bytes: sys.total_memory(),
             boot_time: iso_from_unix(System::boot_time() as i64),
             daemon_version: env!("CARGO_PKG_VERSION"),
-            roles: roles.to_vec(),
+            roles: cfg.roles.clone(),
             collectors,
             report_interval_sec,
+            auto_update: cfg.update.auto && crate::update::enabled(),
         }
     }
 }

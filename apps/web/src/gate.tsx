@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import type { IntegrationSnapshot } from "@overwatch/protocol";
 import { sentence } from "./format.ts";
 import { useIntegration } from "./queries.ts";
-import { Badge, Empty, ErrorState, Loading, Time } from "./ui.tsx";
+import { Empty, ErrorState, Loading } from "./ui.tsx";
 
 type Id = IntegrationSnapshot["id"];
 
@@ -27,14 +27,10 @@ function Gate({ id, title, render }: { id: Id; title: string; render: (s: Integr
     <>
       {status.status === "error" ? (
         <p className="banner banner-bad" role="alert">
-          {title} last poll failed{snapshot ? ", showing the last good data" : ""}:{" "}
+          {title} could not be read{snapshot ? ", showing the last good data" : ""}:{" "}
           {status.lastError ?? "unknown error"}
         </p>
-      ) : (
-        <p className="muted small">
-          Polled <Time iso={status.lastPollAt} /> <Badge tone="ok">OK</Badge>
-        </p>
-      )}
+      ) : null}
       {snapshot && snapshot.id === id ? render(snapshot) : <Empty title="Waiting for the first poll" />}
     </>
   );

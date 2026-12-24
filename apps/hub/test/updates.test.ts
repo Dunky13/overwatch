@@ -168,8 +168,8 @@ describe("self-update", () => {
     expect(ReportResponse.parse((await post("0.1.0")).json()).updateAvailable).toBe(false);
     const res = await app.inject({ method: "POST", url: `/api/hosts/${hostId}/update` });
     expect(HostSummary.parse(res.json()).updateRequested).toBe(true);
-    expect(ReportResponse.parse((await post("0.1.0")).json()).updateAvailable).toBe(true);
-    expect(ReportResponse.parse((await post("0.1.1")).json()).updateAvailable).toBe(false);
+    expect(ReportResponse.parse((await post("0.1.0")).json())).toEqual({ updateAvailable: true, updateNow: true });
+    expect(ReportResponse.parse((await post("0.1.1")).json())).toEqual({ updateAvailable: false });
     expect(ReportResponse.parse((await post("0.1.1")).json()).updateAvailable).toBe(false);
     const audit = (await app.inject({ method: "GET", url: "/api/audit" })).json().entries;
     expect(audit.some((e: { kind: string }) => e.kind === "update")).toBe(true);

@@ -10,9 +10,12 @@ pub mod agent_timeline;
 pub mod containers;
 pub mod executor_catalog;
 pub mod gpu;
+pub mod guest_updates;
 pub mod llm_threads;
 pub mod llm_usage;
+pub mod os_updates;
 pub mod projects;
+pub mod security;
 pub mod skills;
 pub mod system;
 pub mod tailscale;
@@ -78,10 +81,13 @@ pub fn registry() -> Vec<Box<dyn Collector>> {
         c("llmUsage", 300, |x| lift(llm_usage::collect(&mut x.sys.usage))),
         c("skills", 600, |_| lift(skills::collect())),
         c("agentConfig", 600, |x| lift(agent_config::collect(&x.cfg.agent_config.paths))),
+        c("security", 3600, |_| lift(security::collect())),
         c("terminals", 30, |_| lift(terminals::collect())),
         c("tailscale", 60, |_| lift(tailscale::collect())),
         c("containers", 60, |_| lift(containers::collect())),
         Box::new(FnCollector("executorCatalog", 600, |x| lift(executor_catalog::collect(x.cfg)), |cfg| cfg.executor.enabled)),
+        Box::new(FnCollector("guestUpdates", 60, |x| lift(guest_updates::collect(x.cfg)), |cfg| cfg.executor.enabled)),
+        Box::new(FnCollector("osUpdates", 60, |_| lift(os_updates::collect()), os_updates::allowed)),
     ]
 }
 

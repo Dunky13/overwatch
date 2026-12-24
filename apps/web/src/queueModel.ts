@@ -1,10 +1,11 @@
-import { agentStateBucket } from "@overwatch/protocol";
+import { agentStateBucket, jobCancelled } from "@overwatch/protocol";
 
 export type JobKind = "running" | "waiting" | "failed" | "done";
 
 // agent-heavy's own buckets: running, paused and held (a lease) occupy a slot; queued and stashed wait; the rest is finished.
 export const jobKind = (state: string, exitCode: number | null): JobKind => {
-  if (/fail|error|cancel/i.test(state) || (exitCode !== null && exitCode !== 0)) return "failed";
+  if (jobCancelled(state, exitCode)) return "done";
+  if (/fail|error/i.test(state) || (exitCode !== null && exitCode !== 0)) return "failed";
   const bucket = agentStateBucket(state);
   return bucket === "active" ? "running" : bucket === "waiting" ? "waiting" : "done";
 };

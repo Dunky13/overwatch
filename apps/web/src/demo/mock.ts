@@ -27,7 +27,14 @@ import {
   threadList,
   unmonitored,
 } from "./fixtures.ts";
-import { integrationDetail, integrationStatuses, overview, podLogs } from "./fixtures-integrations.ts";
+import {
+  goingOn,
+  homelab,
+  integrationDetail,
+  integrationStatuses,
+  overview,
+  podLogs,
+} from "./fixtures-integrations.ts";
 
 export const READ_ONLY_MESSAGE = "Read-only demo: changes are disabled.";
 
@@ -89,6 +96,8 @@ const routes: [RegExp, Handler][] = [
   [/^\/api\/storage\/ignored$/, () => ({ keys: [] })],
   [/^\/api\/alerts$/, () => alerts],
   [/^\/api\/activity\/recent$/, () => activity],
+  [/^\/api\/activity\/now$/, () => goingOn],
+  [/^\/api\/homelab$/, () => homelab],
   [
     /^\/api\/usage$/,
     (q) => {
@@ -98,6 +107,7 @@ const routes: [RegExp, Handler][] = [
   ],
   [/^\/api\/traces$/, (q) => traces(q)],
   [/^\/api\/cluster\/logs$/, () => podLogs],
+  [/^\/api\/cluster\/updates$/, () => ({ pis: [] })],
 ];
 
 /** The mock answer for an /api request, or null when the request is not for the hub (let it through). */

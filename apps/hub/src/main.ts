@@ -6,6 +6,7 @@ import { ACTIONS } from "./actions/registry.ts";
 import { recoverInterrupted } from "./actions/engine.ts";
 import { createCatalog } from "./actions/catalog.ts";
 import { buildApp } from "./app.ts";
+import { refreshAppReleases } from "./appReleases.ts";
 import { createAuthenticator, devAuthenticator } from "./auth.ts";
 import { migrateDb, openDb } from "./db/client.ts";
 import { parseEnv } from "./env.ts";
@@ -76,7 +77,7 @@ const alerts =
         publicUrl: env.publicUrl,
         config: { service: env.alerts.service, minSeverity: env.alerts.minSeverity },
         notify: (service, n) => ha.notify(service, n),
-        attention: () => buildOverview(db, runtimes, now(), env.dryRun, releases).attention,
+        attention: () => buildOverview(db, runtimes, now(), env.dryRun, env.site.lanes, releases).attention,
         log: (m) => console.warn(m),
       })
     : null;
@@ -117,9 +118,18 @@ const syncReleases = () =>
 void syncReleases();
 const releaseTimer = setInterval(() => void syncReleases(), 30 * 60_000);
 
+// Latest releases of the installed apps. Each run asks for a few repositories: GitHub allows 60 anonymous requests an hour.
+const syncAppReleases = () =>
+  void refreshAppReleases(db, env.githubApiUrl, defaultFetch, now()).catch((e: unknown) =>
+    app.log.warn(`app release check failed: ${e instanceof Error ? e.message : String(e)}`),
+  );
+syncAppReleases();
+const appReleaseTimer = setInterval(syncAppReleases, 10 * 60_000);
+
 const shutdown = async () => {
   stopMdns();
   clearInterval(releaseTimer);
+  clearInterval(appReleaseTimer);
   clearTimeout(alertStart);
   clearInterval(alertTimer);
   stopPolling();

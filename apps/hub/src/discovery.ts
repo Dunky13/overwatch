@@ -1,7 +1,8 @@
 import type { HostInfo, IntegrationSnapshot, UnmonitoredItem } from "@overwatch/protocol";
 import type { z } from "zod";
 import type { Snapshots } from "./attention.ts";
-import { deriveIdentity, MAX_N, MIN_N } from "./actions/communityScripts.ts";
+import { identityOf } from "./lanes.ts";
+import type { Lane } from "./env.ts";
 
 type Item = z.infer<typeof UnmonitoredItem>;
 type Role = z.infer<typeof HostInfo>["roles"][number];
@@ -29,6 +30,7 @@ export function computeUnmonitored(input: {
   snapshots: Snapshots;
   dismissed: ReadonlySet<string>;
   publicUrl: string;
+  lanes: readonly Lane[];
 }): Item[] {
   const { snapshots: snap } = input;
   const cands = new Map<string, Candidate>();
@@ -72,13 +74,13 @@ export function computeUnmonitored(input: {
   }
   for (const n of snap.proxmox?.nodes ?? []) add(n.node, "proxmox", { role: "pve", os: "linux" });
   // Proxmox guests are monitored through the Proxmox integration, so they (and their DHCP leases, matched by
-  // name or by the site's CTID 6NN <-> 02:ab:cd:00:06:NN MAC convention) are not daemon candidates.
+  // name or by the site's CTID LNN <-> 02:ab:cd:00:0L:NN MAC convention) are not daemon candidates.
   const guestNames = new Set<string>();
   const guestMacs = new Set<string>();
   for (const g of snap.proxmox?.guests ?? []) {
     guestNames.add(`h:${norm(g.name)}`);
-    const n = g.vmid - 600;
-    if (n >= MIN_N && n <= MAX_N) guestMacs.add(deriveIdentity(n).mac);
+    const id = identityOf(g.vmid, input.lanes);
+    if (id) guestMacs.add(id.mac);
   }
 
   // Identity of everything we already monitor, grown by what the sources say about those names.

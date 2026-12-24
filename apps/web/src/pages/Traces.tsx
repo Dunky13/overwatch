@@ -38,7 +38,7 @@ export function TracesPage() {
     <>
       <PageHeader title="Traces" />
       <p className="muted small page-intro">
-        One row per model request, from the session logs on each host: model, tokens and the tools it called. Prompts
+        One row per model request, from the session logs on each machine: model, tokens and the tools it called. Prompts
         and replies are never collected.
       </p>
       <Async q={q} label="Loading traces">
@@ -48,7 +48,15 @@ export function TracesPage() {
           const traces = d.pages.flatMap((p) => p.traces);
           return (
             <>
-              <Section title="Pipeline" aside={<span className="muted small">Kept {first?.retentionDays} days</span>}>
+              {/* Closed while all is well; a machine that stopped sending or lost requests opens it. */}
+              <details
+                className="drill"
+                open={!pipeline.length || pipeline.some((p) => !p.capturing || p.droppedTotal > 0)}
+              >
+                <summary>
+                  Collected from {pipeline.length} {pipeline.length === 1 ? "machine" : "machines"}, kept{" "}
+                  {first?.retentionDays} days
+                </summary>
                 {pipeline.length === 0 ? (
                   <Empty title="No host has sent traces yet">
                     Hosts send them once their daemon is 0.1.4 or newer.
@@ -102,7 +110,7 @@ export function TracesPage() {
                     </tbody>
                   </table>
                 )}
-              </Section>
+              </details>
               <Section title="Requests">
                 <Filters
                   filters={filters}

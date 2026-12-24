@@ -116,10 +116,12 @@ describe("GPU metrics", () => {
           memUsedBytes: 1,
           memTotalBytes: 2,
           diskMaxPercent: null,
+          diskMaxMount: null,
           gpuPercent: 50,
           gpuMemPercent: null,
           peaks: { cpu: null, mem: null, gpu: null },
           piThrottled: null,
+          asleep: false,
           daemonVersion: null,
           latestDaemonVersion: null,
           outdated: false,
@@ -138,6 +140,8 @@ describe("GPU metrics", () => {
           tailscale: null,
           containers: null,
           executorCatalog: null,
+          guestUpdates: null,
+          security: null,
         },
       };
     };

@@ -4,7 +4,6 @@ import { HBars, type HRow } from "../charts.tsx";
 import { bytes } from "../format.ts";
 import { identity } from "../identity.tsx";
 import { useProxmoxData } from "../integrations.ts";
-import { Kpi, KpiRow, Ring } from "../kpi.tsx";
 import { useHostDetails, useHosts, useIgnoredVolumes, useSetVolumeIgnored } from "../queries.ts";
 import { Async, Empty, PageHeader } from "../ui.tsx";
 
@@ -105,30 +104,6 @@ export function StoragePage() {
             </Empty>
           ) : (
             <>
-              <KpiRow label="Storage summary">
-                <Kpi
-                  icon="disk"
-                  label="Used"
-                  value={bytes(used)}
-                  caption={`of ${bytes(total)}`}
-                  glyph={
-                    <Ring
-                      fraction={used / Math.max(1, total)}
-                      tone={used / Math.max(1, total) >= LOW_SPACE ? "bad" : "ok"}
-                      label={`${((used / Math.max(1, total)) * 100).toFixed(0)} percent of all capacity used`}
-                    />
-                  }
-                />
-                <Kpi icon="gauge" label="Free" value={bytes(total - used)} caption="across all disks" />
-                <Kpi
-                  icon="alert"
-                  label="Low space"
-                  value={low.length}
-                  caption="disks at 85% or more"
-                  tone={low.length ? "warn" : undefined}
-                />
-                <Kpi icon="host" label="Disks" value={disks.length} caption={`${hostTotals.length} hosts and pools`} />
-              </KpiRow>
               <section className="hero" aria-labelledby="st-t">
                 <div className="hero-head">
                   <h2 id="st-t">
@@ -166,7 +141,7 @@ export function StoragePage() {
                   <div className="btn-row">
                     {tab === "ignored" ? null : (
                       <button type="button" className="btn btn-quiet" onClick={() => setEditing(!editing)}>
-                        {editing ? "Done" : "Edit"}
+                        {editing ? "Done" : "Ignore a disk"}
                       </button>
                     )}
                     <label className="field-inline">

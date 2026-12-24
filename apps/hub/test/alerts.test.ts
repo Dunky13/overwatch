@@ -66,6 +66,18 @@ describe("phone alerts", () => {
     ]);
   });
 
+  it("alerts for a new part of a summary while the others are already known", async () => {
+    const h = harness();
+    const part = (id: string) => ({ id, severity: "warn" as const, title: `${id} is open`, detail: `Fix ${id}` });
+    const sites = (...ids: string[]) => [{ ...item("open"), parts: ids.map(part) }];
+    await h.cycle(at(0), sites("a", "b"));
+    await h.cycle(later(0), sites("a", "b"));
+    await h.cycle(later(1), sites("a", "b", "c"));
+    await h.cycle(later(10), sites("a", "b", "c"));
+    await h.cycle(later(11), sites("b", "c"));
+    expect(h.sent.map((n) => n.title)).toEqual(["2 items need attention", "c is open"]);
+  });
+
   it("stays quiet about short-lived items, such as a pod whose name changes every cycle", async () => {
     const h = harness();
     for (let m = 0; m < 10; m++) await h.cycle(at(m), [item(`k3s-pod:default/web-${m}`)]);

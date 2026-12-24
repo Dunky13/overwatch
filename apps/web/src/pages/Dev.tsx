@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import { waitsForRunner, type IntegrationStatus } from "@overwatch/protocol";
 import { StackedBars } from "../charts.tsx";
 import { ForgesGate } from "../gate.tsx";
-import { shortPath, duration, minutesShort } from "../format.ts";
+import { shortPath, duration, minutesShort, plural, relTime } from "../format.ts";
 import { HostName, HostMark, identity } from "../identity.tsx";
 import { useForgesData } from "../integrations.ts";
 import { RecentWork } from "../recent.tsx";
@@ -22,9 +22,63 @@ const CI_TONE: Record<string, Tone> = {
   unknown: "muted",
 };
 const SOURCES = ["t3code", "claude", "codex"] as const;
-const SOURCE_LABEL = { t3code: "T3 Code", claude: "Claude Code", codex: "Codex" } as const;
+export const SOURCE_LABEL = { t3code: "T3 Code", claude: "Claude Code", codex: "Codex" } as const;
 // First three palette slots validate for all-pairs distinction.
 const SOURCE_COLOR = { t3code: "var(--s1)", claude: "var(--s2)", codex: "var(--s3)" } as const;
+
+type Forge = NonNullable<ReturnType<typeof useForgesData>["data"]>["forges"][number];
+
+export function RepoRow({ r }: { r: Forge["repos"][number] }) {
+  return (
+    <li className="row">
+      <span className="row-main">
+        <ExtLink href={r.htmlUrl}>
+          <strong>{r.fullName}</strong>
+        </ExtLink>
+        <span className="muted small mono">{r.defaultBranch}</span>
+      </span>
+      {r.detailsRead === false ? (
+        <span className="muted small">CI and pull requests not checked</span>
+      ) : (
+        <>
+          <span className="row-state">
+            <Badge tone={CI_TONE[r.defaultBranchCi] ?? "muted"}>{r.defaultBranchCi}</Badge>
+          </span>
+          <span className="row-num mono small">{plural(r.openPrs, "PR")}</span>
+          <span className="row-num mono small">{plural(r.openIssues, "issue")}</span>
+        </>
+      )}
+    </li>
+  );
+}
+
+// On a project's page the branch tells the runs apart, not the repository.
+export function CiRun({ r, onProject = false }: { r: Runs[number]; onProject?: boolean }) {
+  return (
+    <li className="row">
+      <span className="row-main">
+        <ExtLink href={r.htmlUrl}>
+          {onProject ? (
+            <>
+              CI run{r.branch ? ` of ${r.branch}` : ""}
+              <span className="sr-only">, {r.startedAt ? `started ${relTime(r.startedAt)}` : "not started"}</span>
+            </>
+          ) : (
+            r.repo
+          )}
+        </ExtLink>
+        {onProject ? null : <span className="muted small mono">{r.branch ?? ""}</span>}
+      </span>
+      <span className="row-state">
+        <Badge tone={CI_TONE[r.status] ?? "muted"}>{r.status}</Badge>
+      </span>
+      <span className="row-age muted small">
+        <Time iso={r.startedAt} />
+      </span>
+      <span className="row-num mono small">{duration(r.durationSec)}</span>
+    </li>
+  );
+}
 
 function Forges() {
   return (
@@ -46,38 +100,14 @@ function Forges() {
                 ) : null}
                 <ul className="rows">
                   {f.repos.map((r) => (
-                    <li key={r.fullName} className="row">
-                      <span className="row-main">
-                        <ExtLink href={r.htmlUrl}>
-                          <strong>{r.fullName}</strong>
-                        </ExtLink>
-                        <span className="muted small mono">{r.defaultBranch}</span>
-                      </span>
-                      <span className="row-state">
-                        <Badge tone={CI_TONE[r.defaultBranchCi] ?? "muted"}>{r.defaultBranchCi}</Badge>
-                      </span>
-                      <span className="row-num mono small">{r.openPrs} PR</span>
-                      <span className="row-num mono small">{r.openIssues} issues</span>
-                    </li>
+                    <RepoRow key={r.fullName} r={r} />
                   ))}
                 </ul>
                 <details className="drill">
                   <summary>Recent CI runs ({f.runs.length})</summary>
                   <ul className="rows">
                     {f.runs.slice(0, 20).map((r) => (
-                      <li key={`${r.repo}-${r.id}`} className="row">
-                        <span className="row-main">
-                          <ExtLink href={r.htmlUrl}>{r.repo}</ExtLink>
-                          <span className="muted small mono">{r.branch ?? ""}</span>
-                        </span>
-                        <span className="row-state">
-                          <Badge tone={CI_TONE[r.status] ?? "muted"}>{r.status}</Badge>
-                        </span>
-                        <span className="row-age muted small">
-                          <Time iso={r.startedAt} />
-                        </span>
-                        <span className="row-num mono small">{duration(r.durationSec)}</span>
-                      </li>
+                      <CiRun key={`${r.repo}-${r.id}`} r={r} />
                     ))}
                   </ul>
                 </details>
@@ -242,7 +272,7 @@ function Threads() {
   );
 }
 
-type Runs = NonNullable<ReturnType<typeof useForgesData>["data"]>["forges"][number]["runs"];
+type Runs = Forge["runs"];
 
 // `status` is the forges integration state, undefined while loading; a failing poll means the runs are stale.
 export function QueueKpi({
@@ -299,7 +329,7 @@ export function DevPage() {
   ).size;
   return (
     <>
-      <PageHeader title="Dev" />
+      <PageHeader title="Activity" />
       <KpiRow label="Dev summary">
         <Kpi
           icon="thread"

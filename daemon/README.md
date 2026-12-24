@@ -31,7 +31,7 @@ roles = ["workstation"]                  # workstation | server | pve | pi | k3s
 
 [intervals]   # seconds, collector name (snake_case) -> interval; 0 disables. Defaults:
 # system = 15  projects = 300  agent_queue = 20  llm_threads = 60  llm_usage = 300
-# skills = 600  terminals = 30  tailscale = 60  containers = 60
+# security = 3600  skills = 600  terminals = 30  tailscale = 60  containers = 60
 
 [projects]
 roots = ["~/code", "~/.t3/worktrees", "~/projects", "~/src"]
@@ -41,6 +41,9 @@ ignore = ["node_modules", "target", ".venv", "vendor", "dist", "build", ".cache"
 
 [update]
 auto = true          # signed self-update (needs a build with daemon/release-pubkey.txt)
+
+[os_update]          # Raspberry Pis (role "pi") only: install the Pi's package updates when the owner asks for it in the hub
+enabled = true
 
 [executor]           # PVE host only
 enabled = false
@@ -87,6 +90,13 @@ Binaries come from the Forgejo release `daemon-vX.Y.Z` (`overwatchd-<target>` + 
   `executorCatalog` section (the slugs in `{scripts_dir}/ct/*.sh`, every 10 min). Jobs carrying a `deadline` are refused
   (reported `failed`) once it has passed. Executor jobs run
   `bash {scripts_dir}/ct/{app}.sh` with a cleared environment (`CHOICE=1 mode=default var_ctid var_hostname var_mac`).
+
+## Package updates of a Raspberry Pi
+
+A daemon with the `pi` role that runs as root reports the package updates waiting on the Pi (`osUpdates`) and installs them
+on a `host.update` job. The job takes no input; the script is fixed in `src/collectors/os_updates.rs`. It runs as the unit
+`overwatch-os-update`, outside the daemon's own read-only service, and logs to `/var/lib/overwatchd/os-update.log`. While it
+runs, `poweroff` and `reboot` are refused. `[os_update] enabled = false` on the Pi turns both off.
 
 ## Executor cancellation
 

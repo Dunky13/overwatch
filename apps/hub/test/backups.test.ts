@@ -18,7 +18,7 @@ describe("parseVzdumpLog", () => {
   it("reads the storage and finished and failed guests, the last line per guest winning", () => {
     expect(
       parseVzdumpLog([
-        "INFO: starting new backup job: vzdump 100 101 102 --mode snapshot --storage hexos --compress zstd",
+        "INFO: starting new backup job: vzdump 100 101 102 --mode snapshot --storage backup-nas --compress zstd",
         "INFO: Starting Backup of VM 100 (lxc)",
         "INFO: Finished Backup of VM 100 (00:00:03)",
         "INFO: Starting Backup of VM 101 (qemu)",
@@ -27,7 +27,7 @@ describe("parseVzdumpLog", () => {
         "INFO: Backup job finished with errors",
       ]),
     ).toEqual({
-      storage: "hexos",
+      storage: "backup-nas",
       results: [
         { vmid: 100, ok: true },
         { vmid: 101, ok: false },
@@ -49,7 +49,7 @@ describe("summariseGuests", () => {
       {
         endtime: sec("2026-12-01T03:00:00Z"),
         log: {
-          storage: "hexos",
+          storage: "backup-nas",
           results: [
             { vmid: 1, ok: true },
             { vmid: 2, ok: true },
@@ -59,7 +59,7 @@ describe("summariseGuests", () => {
     ]);
     expect(s.get(1)).toEqual({
       lastOkAt: "2026-12-01T03:00:00.000Z",
-      lastOkStorage: "hexos",
+      lastOkStorage: "backup-nas",
       lastAttempt: { at: "2026-12-10T03:00:00.000Z", ok: false },
     });
     expect(s.get(2)?.lastOkAt).toBe("2026-12-01T03:00:00.000Z");
@@ -101,7 +101,7 @@ const task = (upid: string, id: string, end: string | null, status?: string) => 
 const routes = {
   "/cluster/backup": {
     data: [
-      { id: "nightly", enabled: 0, schedule: "03:00", storage: "hexos", "next-run": sec("2026-12-18T03:00:00Z") },
+      { id: "nightly", enabled: 0, schedule: "03:00", storage: "backup-nas", "next-run": sec("2026-12-18T03:00:00Z") },
       { id: "weekly", schedule: "sun 02:00", storage: "local" },
     ],
   },
@@ -116,12 +116,12 @@ const routes = {
     ],
   },
   "/nodes/pve/tasks/UPID%3Ajob2/log": log(
-    "INFO: starting new backup job: vzdump 100 101 --storage hexos",
+    "INFO: starting new backup job: vzdump 100 101 --storage backup-nas",
     "INFO: Finished Backup of VM 100 (00:01:00)",
     "ERROR: Backup of VM 101 failed - disk full",
   ),
   "/nodes/pve/tasks/UPID%3Ajob1/log": log(
-    "INFO: starting new backup job: vzdump 100 101 --storage hexos",
+    "INFO: starting new backup job: vzdump 100 101 --storage backup-nas",
     "INFO: Finished Backup of VM 100 (00:01:00)",
     "INFO: Finished Backup of VM 101 (00:02:00)",
   ),
@@ -137,17 +137,28 @@ describe("collectBackups", () => {
         id: "nightly",
         enabled: false,
         schedule: "03:00",
-        storage: "hexos",
+        storage: "backup-nas",
         nextRunAt: "2026-12-18T03:00:00.000Z",
         vmids: [100, 101],
+        ownPick: false,
+        node: null,
       },
-      { id: "weekly", enabled: true, schedule: "sun 02:00", storage: "local", nextRunAt: null, vmids: [102] },
+      {
+        id: "weekly",
+        enabled: true,
+        schedule: "sun 02:00",
+        storage: "local",
+        nextRunAt: null,
+        vmids: [102],
+        ownPick: false,
+        node: null,
+      },
     ]);
     expect(b.guests).toEqual([
       {
         vmid: 100,
         lastOkAt: "2026-12-15T03:20:00.000Z",
-        lastOkStorage: "hexos",
+        lastOkStorage: "backup-nas",
         lastAttempt: { at: "2026-12-15T03:20:00.000Z", ok: true },
         job: "disabled",
         known: true,
@@ -155,7 +166,7 @@ describe("collectBackups", () => {
       {
         vmid: 101,
         lastOkAt: "2026-12-01T03:30:00.000Z",
-        lastOkStorage: "hexos",
+        lastOkStorage: "backup-nas",
         lastAttempt: { at: "2026-12-15T03:20:00.000Z", ok: false },
         job: "disabled",
         known: true,
@@ -176,6 +187,21 @@ describe("collectBackups", () => {
       { node: "pve", upid: "UPID:one", ok: true, status: "WARNINGS: 1", endedAt: "2026-12-16T02:01:00.000Z" },
     ]);
     expect(b.errors).toEqual([]);
+  });
+
+  it("does not count a backup that was streamed to another program: Proxmox kept no copy", async () => {
+    const streamed = {
+      ...routes,
+      "/nodes/pve/tasks/UPID%3Aone/log": log(
+        "INFO: starting new backup job: vzdump 102 --mode snapshot",
+        "INFO: sending archive to stdout",
+        "INFO: Finished Backup of VM 102 (00:00:03)",
+      ),
+    };
+    const b = await collectBackups(stub(streamed), up("pve"), [102], new Map());
+    expect(b.guests[0]).toMatchObject({ vmid: 102, lastOkAt: null, lastAttempt: null, known: true });
+    // It is the newest task, but the failed job before it must stay visible.
+    expect(b.lastRuns.map((r) => [r.upid, r.ok])).toEqual([["UPID:job2", false]]);
   });
 
   it("fetches each finished log once and never a running task's", async () => {
@@ -300,9 +326,11 @@ const job = (enabled: boolean) => ({
   id: "j",
   enabled,
   schedule: "03:00",
-  storage: "hexos",
+  storage: "backup-nas",
   nextRunAt: null,
   vmids: [100],
+  ownPick: false,
+  node: null,
 });
 const g = (vmid: number, lastOkAt: string | null) => ({
   vmid,
@@ -329,7 +357,7 @@ const backups = (o: Partial<NonNullable<Snap["backups"]>> = {}): NonNullable<Sna
 });
 
 describe("backup attention", () => {
-  it("flags disabled jobs as critical, stale guests once and worst first, and each node's failed run", () => {
+  it("says once that backups are off, with how many are without one, and each node's failed run", () => {
     const items = attention({
       backups: backups({
         jobs: [job(false), job(false)],
@@ -339,15 +367,20 @@ describe("backup attention", () => {
     });
     expect(items.map((i) => [i.id, i.severity])).toEqual([
       ["backups-no-enabled-job", "critical"],
-      ["backups-stale", "warn"],
       ["backups-run-failed:pve:UPID:pve", "warn"],
     ]);
-    expect(items[0]?.title).toBe("Every backup job is disabled");
+    expect(items[0]?.title).toBe("Backups are switched off");
+    expect(items[0]?.detail).toContain("2 of 3 containers and VMs have no recent backup");
     expect(items[0]?.detail).toContain(`last successful backup ${ago(1).slice(0, 10)}`);
-    expect(items[1]?.title).toBe("2 guests have no backup from the last 7 days");
-    expect(items[1]?.detail).toBe("forgejo, immich");
-    expect(items[2]?.title).toBe("The last backup run on pve failed");
+    expect(items[1]?.title).toBe("The last backup run on pve failed");
     expect(items.every((i) => i.source.href === "/homelab#backups")).toBe(true);
+  });
+
+  it("lists the guests without a recent backup once, worst first, while a job is on", () => {
+    const items = attention({ backups: backups({ guests: [g(100, ago(1)), g(101, ago(30)), g(102, null)] }) });
+    expect(items.map((i) => [i.id, i.severity, i.title, i.detail])).toEqual([
+      ["backups-stale", "warn", "2 containers and VMs have no backup from the last 7 days", "forgejo, immich"],
+    ]);
   });
 
   it("still counts unknown guests as stale, marked as possibly incomplete, so an unread node never silences it", () => {
@@ -358,7 +391,11 @@ describe("backup attention", () => {
       }),
     });
     expect(items.map((i) => [i.id, i.title, i.detail]).toSorted()).toEqual([
-      ["backups-stale", "2 guests have no backup from the last 7 days", "grafana, immich (history incomplete)"],
+      [
+        "backups-stale",
+        "2 containers and VMs have no backup from the last 7 days",
+        "grafana, immich (history incomplete)",
+      ],
       ["backups-unreadable", "Backup status is incomplete", "backup tasks on dell: node offline"],
     ]);
   });
@@ -369,7 +406,7 @@ describe("backup attention", () => {
       backups: backups({ guests: [{ ...g(100, ago(2)), lastAttempt: failedAt }, g(101, ago(1)), g(102, ago(1))] }),
     });
     expect(items.map((i) => [i.id, i.title, i.detail])).toEqual([
-      ["backups-guest-failed", "The last backup of 1 guest failed", "grafana"],
+      ["backups-guest-failed", "The last backup of 1 container or VM failed", "grafana"],
     ]);
     // A failure older than the stale window is left to the stale item.
     const old = attention({

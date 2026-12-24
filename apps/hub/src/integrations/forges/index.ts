@@ -162,13 +162,14 @@ async function pollForgejo(http: HttpClient): Promise<Pick<Forge, "repos" | "run
     await http.get("/repos/search", ForgejoRepos, { limit: String(MAX_REPOS), sort: "updated", order: "desc" })
   ).data.filter((r) => !r.archived);
   const runs: Forge["runs"] = [];
-  const outRepos = repos.map((r): Repo => ({
+  const outRepos = repos.map((r, i): Repo => ({
     fullName: r.full_name,
     defaultBranch: r.default_branch,
     openPrs: r.open_pr_counter,
     openIssues: Math.max(0, r.open_issues_count),
     htmlUrl: r.html_url,
     defaultBranchCi: "unknown",
+    detailsRead: i < RUN_REPOS,
   }));
   await Promise.all(
     outRepos.slice(0, RUN_REPOS).map(async (repo) => {
@@ -223,18 +224,22 @@ async function pollGithub(http: HttpClient): Promise<Pick<Forge, "repos" | "runs
     (r) => !r.archived,
   );
   const runs: Forge["runs"] = [];
-  const outRepos = repos.map((r): Repo => ({
+  const outRepos = repos.map((r, i): Repo => ({
     fullName: r.full_name,
     defaultBranch: r.default_branch,
     openPrs: 0,
     openIssues: r.open_issues_count,
     htmlUrl: r.html_url,
     defaultBranchCi: "unknown",
+    detailsRead: i < RUN_REPOS,
   }));
   await Promise.all(
     outRepos.slice(0, RUN_REPOS).map(async (repo) => {
       const [pulls, res] = await Promise.all([
-        http.get(`/repos/${repo.fullName}/pulls`, GithubPulls, { state: "open", per_page: "100" }).catch(() => []),
+        http.get(`/repos/${repo.fullName}/pulls`, GithubPulls, { state: "open", per_page: "100" }).catch(() => {
+          repo.detailsRead = false; // not "0 pull requests"
+          return [];
+        }),
         http.get(`/repos/${repo.fullName}/actions/runs`, GithubRuns, { per_page: "10" }).catch(() => null),
       ]);
       repo.openPrs = pulls.length;

@@ -27,7 +27,7 @@ export const SERIES_LABEL: Record<string, string> = {
   "host.net.tx": "Network out",
   "host.temp.max": "Hottest sensor",
   "containers.running": "Running containers",
-  "projects.dirty": "Dirty projects",
+  "projects.dirty": "Projects with uncommitted work",
   "projects.total": "Projects",
   "skills.count": "Skills",
   "agent.queue.running": "Agent jobs running",
@@ -43,6 +43,22 @@ export const SERIES_LABEL: Record<string, string> = {
   "k3s.pods.not-ready": "Pods not ready",
   "printer.ink": "Ink level",
   "printer.pages": "Pages printed",
+  "printer3d.progress": "3D print progress",
+  "printer3d.temp.bed": "3D printer bed",
+  "printer3d.temp.nozzle": "3D printer nozzle",
+  "proxmox.guest.cpu": "Container CPU",
+  "proxmox.guest.mem": "Container memory",
+  "proxmox.guest.running": "Container running (1 = yes)",
+  "proxmox.node.cpu": "Proxmox node CPU",
+  "proxmox.storage.used": "Proxmox storage used",
+  "iface.rx": "Firewall traffic in",
+  "iface.tx": "Firewall traffic out",
+  "ci.duration": "CI run time",
+  "pr.open": "Open pull requests",
+  "k3s.node.cpu": "Cluster node CPU",
+  "k3s.restarts": "Pod restarts",
+  "tailscale.devices.online": "Tailscale devices online",
+  "tailscale.devices.total": "Tailscale devices",
 };
 export const seriesLabel = (s: string): string => SERIES_LABEL[s] ?? s;
 
@@ -76,7 +92,7 @@ export function MetricChart({
           points={toPoints(q.data)}
           label={name}
           format={UNIT_FORMAT[unit]}
-          floor={unit === "percent" || unit === "count" || unit === "bytesPerSec" ? 0 : null}
+          floor={unit === "percent" || unit === "count" || unit === "bytes" || unit === "bytesPerSec" ? 0 : null}
           ceil={unit === "percent" && series !== "gateway.loss" ? 100 : null}
         />
       )}

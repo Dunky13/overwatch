@@ -12,7 +12,7 @@ import {
 } from "../../db/schema.ts";
 import { writeSamples, type Sample } from "../../metrics.ts";
 import { SystemSample } from "@overwatch/protocol";
-import { gpuSummary, ignoredMounts, KNOWN_SECTIONS, readSection, UPDATE_REQUEST_TTL_MS } from "./hosts.ts";
+import { gpuSummary, ignoredMounts, isDiskImage, KNOWN_SECTIONS, readSection, UPDATE_REQUEST_TTL_MS } from "./hosts.ts";
 import { Json } from "../../json.ts";
 import { DAY_MS } from "../../attention.ts";
 import { localDate } from "../../usage.ts";
@@ -45,7 +45,7 @@ export function deriveMetrics(
     if (report.host.memTotalBytes > 0) add("host.mem", hostId, (sys.memUsedBytes / report.host.memTotalBytes) * 100);
     add("host.load1", hostId, sys.load[0]);
     const disks = sys.disks
-      .filter((d) => d.totalBytes > 0 && !ignored.has(d.mount))
+      .filter((d) => d.totalBytes > 0 && !ignored.has(d.mount) && !isDiskImage(d))
       .map((d) => (d.usedBytes / d.totalBytes) * 100);
     if (disks.length > 0) add("host.disk.max", hostId, Math.max(...disks));
     const gpu = gpuSummary(sys.gpus);
@@ -158,6 +158,9 @@ export function ingestReport(
     ["tailscale", report.tailscale],
     ["containers", report.containers],
     ["executorCatalog", report.executorCatalog],
+    ["guestUpdates", report.guestUpdates],
+    ["security", report.security],
+    ["osUpdates", report.osUpdates],
   ] as const;
   const reportedAt = new Date(Date.parse(report.sentAt));
   const generic = extractGeneric(report);

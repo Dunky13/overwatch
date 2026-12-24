@@ -29,34 +29,16 @@ export function mergeSeries(all: Point[][], bucketMs: number, agg: Agg): Point[]
 
 export type Unit = "percent" | "bytesPerSec" | "celsius" | "ms" | "count" | "bytes" | "load";
 export function seriesUnit(name: string): Unit {
-  if (/^host\.(cpu|mem|disk\.max|gpu|gpu\.mem)$|^printer\.ink$|loss$/.test(name)) return "percent";
+  if (
+    /^host\.(cpu|mem|disk\.max|gpu|gpu\.mem)$|^proxmox\.(node\.cpu|guest\.cpu|storage\.used)$|^printer\.ink$|loss$/.test(
+      name,
+    )
+  )
+    return "percent";
   if (/net\.(rx|tx)$|throughput|traffic/.test(name)) return "bytesPerSec";
   if (/temp/.test(name)) return "celsius";
   if (/delay|latency|duration|wait$/.test(name)) return "ms";
-  if (/peakmem/.test(name)) return "bytes";
+  if (/peakmem|^proxmox\.guest\.mem$/.test(name)) return "bytes";
   if (/load/.test(name)) return "load";
   return "count";
-}
-
-export type Bucketed = { key: string; t: number; values: { name: string; v: number | null }[] };
-
-// Averages each host's points into fixed buckets ending at `to`; empty buckets stay null so gaps are visible.
-export function bucketByHost(
-  hosts: { name: string; points: Point[] }[],
-  to: number,
-  bucketMs: number,
-  count: number,
-): Bucketed[] {
-  const end = Math.ceil(to / bucketMs) * bucketMs;
-  return Array.from({ length: count }, (_, i) => {
-    const start = end - (count - i) * bucketMs;
-    return {
-      key: String(start),
-      t: start,
-      values: hosts.map(({ name, points }) => {
-        const inB = points.filter((p) => p.t >= start && p.t < start + bucketMs);
-        return { name, v: inB.length ? inB.reduce((a, p) => a + p.v, 0) / inB.length : null };
-      }),
-    };
-  });
 }

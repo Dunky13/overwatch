@@ -78,7 +78,11 @@ pub fn collect() -> Collected<LlmThreadsSample> {
                 counts.push(c);
                 sources_ok += 1;
             }
-            Err(e) => errors.push(format!("t3code: {e}")),
+            Err(e) => {
+                errors.push(format!("t3code: {e}"));
+                // The transcripts below may still be read: without this the missing threads would go unnoticed.
+                timeline_error = Some(e);
+            }
         }
     }
     for (dir, source, depth) in [(&claude, "claude", 1), (&codex, "codex", 4)] {

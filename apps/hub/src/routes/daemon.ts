@@ -20,7 +20,7 @@ import { executorJobs, hosts } from "../db/schema.ts";
 import { orderCurrent, waitingIn } from "../actions/queue.ts";
 import { nextJobFor } from "../jobs.ts";
 import { HOST, hostOf } from "./guards.ts";
-import { readSection, UPDATE_REQUEST_TTL_MS } from "../integrations/daemons/hosts.ts";
+import { parseRoles, readSection, UPDATE_REQUEST_TTL_MS } from "../integrations/daemons/hosts.ts";
 import { ingestReport } from "../integrations/daemons/ingest.ts";
 
 const LOG_CAP = 64 * 1024;
@@ -49,8 +49,11 @@ export const daemonRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instan
         fresh?.updateRequestedFrom === info.daemonVersion &&
         fresh.updateRequestedAt !== null &&
         now.getTime() - fresh.updateRequestedAt.getTime() < UPDATE_REQUEST_TTL_MS;
-      // Skill-settings and queue-order jobs ride on the report response: any host, no executor needed.
-      let job = nextJobFor(deps.db, host.id, now, "skill-settings") ?? nextJobFor(deps.db, host.id, now, "queue-order");
+      // Skill-settings, queue-order and wake jobs ride on the report response: any host, no executor needed.
+      let job =
+        nextJobFor(deps.db, host.id, now, "skill-settings") ??
+        nextJobFor(deps.db, host.id, now, "queue-order") ??
+        nextJobFor(deps.db, host.id, now, "wake");
       // The queue may have changed since planning: check against the agentQueue section of this report when it
       // carries one, otherwise against the stored one. Entries newer than the order are fine; the host's
       // agent-heavy must still be able to move.
@@ -71,7 +74,11 @@ export const daemonRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instan
         job = null;
       }
       if (job) deps.bus.emit("job", job.id, now);
-      return { updateAvailable: newer || requested, ...(job ? { job } : {}) };
+      return {
+        updateAvailable: newer || requested,
+        ...(requested ? { updateNow: true } : {}),
+        ...(job ? { job } : {}),
+      };
     },
   );
 
@@ -106,11 +113,19 @@ export const daemonRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instan
     { ...HOST, schema: { response: { 200: ExecutorJob, 204: z.null(), 403: ApiError } } },
     async (req, reply) => {
       const host = hostOf(req);
-      if (!host.executor)
+      const pi = parseRoles(host).includes("pi");
+      if (!host.executor && !pi)
         return reply
           .status(403)
           .send({ statusCode: 403, error: "Forbidden", message: "Executor is not enabled for this host" });
-      const job = nextJobFor(deps.db, host.id, deps.now(), "community-script.install");
+      const kinds = [
+        ...(host.executor ? (["community-script.install", "guest.update"] as const) : []),
+        ...(pi ? (["host.update"] as const) : []),
+      ];
+      const job = kinds.reduce<ExecutorJob | null>(
+        (found, kind) => found ?? nextJobFor(deps.db, host.id, deps.now(), kind),
+        null,
+      );
       if (!job) return reply.status(204).send(null);
       deps.bus.emit("job", job.id, deps.now());
       return job;
@@ -137,10 +152,17 @@ export const daemonRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instan
         return reply
           .status(409)
           .send({ statusCode: 409, error: "Conflict", message: "jobId in body does not match the URL" });
+      // The daemon never stops an update it started, so how a cancelled one ended is still news: the next plan warns
+      // about a failure, and the log names the snapshot.
+      const lateResult =
+        job.status === "cancelled" &&
+        job.kind === "guest.update" &&
+        job.assignedAt !== null &&
+        req.body.status !== "running";
       if (
         job.status === "succeeded" ||
         job.status === "failed" ||
-        job.status === "cancelled" ||
+        (job.status === "cancelled" && !lateResult) ||
         job.status === "queued"
       ) {
         return reply.status(409).send({ statusCode: 409, error: "Conflict", message: `Job is ${job.status}` });

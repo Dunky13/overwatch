@@ -34,13 +34,15 @@ describe("DaemonReport", () => {
     expect(DaemonReport.safeParse(withConfig([file, { ...file, path: "~/x.md", sha256: null }])).success).toBe(true);
     expect(DaemonReport.safeParse(withConfig([{ ...file, sha256: "XYZ" }])).success).toBe(false);
   });
-  it("rejects a CTID outside 604..699 in executor jobs", () => {
-    const job = {
-      id: "j",
-      createdAt: "2026-12-13T10:00:00Z",
-      spec: { kind: "community-script.install", app: "x", ctid: 603, hostname: "x", mac: "02:ab:cd:00:06:03" },
-    };
-    expect(ExecutorJob.safeParse(job).success).toBe(false);
+  it("rejects a CTID with a reserved host number or without a VLAN digit in executor jobs", () => {
+    const accepts = (ctid: number) =>
+      ExecutorJob.safeParse({
+        id: "j",
+        createdAt: "2026-12-13T10:00:00Z",
+        spec: { kind: "community-script.install", app: "x", ctid, hostname: "x", mac: "02:ab:cd:00:06:03" },
+      }).success;
+    expect([603, 700, 62, 1004].filter(accepts)).toEqual([]);
+    expect([604, 699, 704].filter(accepts)).toEqual([604, 699, 704]);
   });
 });
 

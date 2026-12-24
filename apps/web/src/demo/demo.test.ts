@@ -7,6 +7,7 @@ import {
   AuditList,
   CatalogList,
   HealthResponse,
+  HomelabView,
   HostDetail,
   HostList,
   IgnoredVolumes,
@@ -17,6 +18,7 @@ import {
   Me,
   Overview,
   PairingList,
+  PiUpdateList,
   Plan,
   PodLogs,
   PrintOptionList,
@@ -31,6 +33,7 @@ import {
   TraceList,
   UnmonitoredList,
   UsageResponse,
+  WhatsGoingOn,
 } from "@overwatch/protocol";
 import { ApiErrorX } from "../schemas.ts";
 import { hostIds } from "./fixtures.ts";
@@ -71,8 +74,11 @@ const gets: [string, z.ZodType][] = [
   ["/api/storage/ignored", IgnoredVolumes],
   ["/api/alerts", AlertsStatus],
   ["/api/activity/recent", ActivityList],
+  ["/api/activity/now", WhatsGoingOn],
+  ["/api/homelab", HomelabView],
   ["/api/traces?limit=100", TraceList],
   ["/api/traces?model=claude-opus-5-5&q=read", TraceList],
+  ["/api/cluster/updates", PiUpdateList],
   ["/api/cluster/logs?namespace=monitoring&pod=photo-sync-28934100-h7k2d&tail=300&previous=false", PodLogs],
   ...(["today", "7d", "30d", "90d", "6m"] as const).flatMap((range) =>
     (["host", "model", "project", "source"] as const).flatMap((groupBy) =>

@@ -183,6 +183,8 @@ const system = (
 
 type Git = NonNullable<z.infer<typeof Project>["git"]>;
 const git = (o: Partial<Git>): Git => ({ ...gitBase(), ...o });
+// Cloned on two machines, so its page has more than one place to show.
+const overwatchRemote = [{ name: "origin", url: "ssh://forgejo@git.example.net/Projects/overwatch.git" }];
 function gitBase(): Git {
   return {
     branch: "main",
@@ -323,6 +325,7 @@ const mac: Fake = {
             untracked: 2,
             branch: "feat/mvp",
             ahead: 3,
+            remotes: overwatchRemote,
             worktrees: [
               "/Users/dev/.t3/worktrees/overwatch/t3-1a2b3c4d",
               "/Users/dev/.t3/worktrees/overwatch/t3-5e6f7a8b",
@@ -366,7 +369,11 @@ const mac: Fake = {
           kind: "git",
           markers: ["python"],
           lastModified: iso(3 * day),
-          git: git({ unpushedBranches: ["spike/parser", "fix/typo"], localBranches: 3 }),
+          git: git({
+            unpushedBranches: ["spike/parser", "fix/typo"],
+            localBranches: 3,
+            remotes: [{ name: "origin", url: "git@github.com:dev/side-quest.git" }],
+          }),
         },
         {
           path: "/Users/dev/code/scratch-notes",
@@ -485,6 +492,14 @@ const mac: Fake = {
       peers: [{ hostname: "vega", ips: ["100.64.0.3"], os: "linux", online: true, lastSeen: null, exitNode: false }],
     },
     agentConfig: agentConfig(false),
+    security: {
+      ok: true,
+      checks: [
+        { id: "ssh-key-passphrase", state: "bad", items: ["~/.ssh/old-server", "~/.ssh/backup"] },
+        { id: "github-token", state: "ok", items: [] },
+        { id: "agent-secrets", state: "bad", items: ["~/.ssh"] },
+      ],
+    },
     containers: {
       ok: true,
       engine: "orbstack",
@@ -502,6 +517,25 @@ const studio: Fake = {
     sentAt: new Date().toISOString(),
     host: hostInfo("studio", { os: "macos", osVersion: "27.2", model: "Mac15,14", roles: ["workstation"] }),
     system: system(tick, { cpu: 8, memGb: 12, diskPct: 35, temp: 40, throttled: null }),
+    projects: {
+      ok: true,
+      roots: ["~/code"],
+      projects: [
+        {
+          path: "/Users/dev/code/overwatch",
+          name: "overwatch",
+          kind: "git",
+          markers: ["node", "rust"],
+          lastModified: iso(3 * day),
+          git: git({
+            behind: 6,
+            remotes: overwatchRemote,
+            lastCommitAt: iso(3 * day),
+            lastCommitSubject: "docs: spec",
+          }),
+        },
+      ],
+    },
     skills: {
       ok: true,
       skills: [
@@ -516,6 +550,14 @@ const studio: Fake = {
       ],
     },
     agentConfig: agentConfig(true),
+    security: {
+      ok: true,
+      checks: [
+        { id: "ssh-password", state: "bad", items: ["PasswordAuthentication yes"] },
+        { id: "patches", state: "ok", items: [] },
+        { id: "open-ports", state: "unknown", items: ["/proc/net/tcp: permission denied"] },
+      ],
+    },
   }),
 };
 
@@ -526,11 +568,66 @@ const vega: Fake = {
   build: (tick) => ({
     protocol: 1,
     sentAt: new Date().toISOString(),
-    host: hostInfo("vega", { model: "Raspberry Pi 5 Model B Rev 1.0", roles: ["pi", "k3s"] }),
+    host: hostInfo("vega", {
+      model: "Raspberry Pi 5 Model B Rev 1.0",
+      roles: ["pi", "k3s"],
+      collectors: ["system", "containers", "osUpdates"],
+    }),
     system: system(tick, { cpu: 18, memGb: 3.1, diskPct: 88, temp: 61, throttled: 0x50005 }),
     containers: { ok: false, error: "docker not installed" },
+    osUpdates: {
+      ok: true,
+      checkedAt: iso(hour),
+      pending: 42,
+      security: 12,
+      removes: ["libcamera0.7"],
+      refreshError: null,
+    },
   }),
 };
+
+const lyra: Fake = {
+  name: "lyra",
+  roles: ["pi", "k3s"],
+  executor: false,
+  build: (tick) => ({
+    protocol: 1,
+    sentAt: new Date().toISOString(),
+    host: hostInfo("lyra", {
+      model: "Raspberry Pi 5 Model B Rev 1.0",
+      roles: ["pi", "k3s"],
+      collectors: ["system", "osUpdates"],
+    }),
+    system: system(tick, { cpu: 9, memGb: 2.2, diskPct: 31, temp: 48, throttled: 0 }),
+    osUpdates: {
+      ok: true,
+      checkedAt: iso(2 * hour),
+      pending: 3,
+      security: 0,
+      removes: [],
+      refreshError: "E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease",
+    },
+  }),
+};
+
+// Containers with updates waiting, one that is current, and one that could not be checked.
+const guestUpdate = (
+  vmid: number,
+  o: { pending?: number; security?: number; app?: [slug: string, version: string, repo: string]; error?: string } = {},
+) => ({
+  vmid,
+  os: o.error
+    ? null
+    : {
+        id: "debian",
+        pending: o.pending ?? 0,
+        security: o.security ?? 0,
+        listsAt: iso(3 * day),
+        rebootRequired: (o.pending ?? 0) > 50,
+      },
+  app: o.app ? { slug: o.app[0], version: o.app[1], repo: o.app[2] } : null,
+  error: o.error ?? null,
+});
 
 const pve: Fake = {
   name: "pve-local",
@@ -545,13 +642,32 @@ const pve: Fake = {
       memTotalBytes: 32 * GB,
       roles: ["pve", "server"],
       model: null,
+      daemonVersion: "0.1.5",
     }),
-    system: system(tick, { cpu: 12, memGb: 14, diskPct: 40, temp: 52, throttled: null }),
+    system: {
+      ...system(tick, { cpu: 12, memGb: 14, diskPct: 40, temp: 52, throttled: null }),
+      addresses: ["10.100.40.15/24"],
+    },
+    guestUpdates: {
+      ok: true,
+      checkedAt: iso(600_000),
+      guests: [
+        // Invented: seed data goes to the public repository.
+        guestUpdate(641, { app: ["linkding", "1.0.0", "demo/linkding"] }),
+        guestUpdate(642),
+        guestUpdate(643, { app: ["grafana", "1.34.3", "demo/grafana"] }),
+        guestUpdate(644, { error: "apt lists are missing in the container" }),
+        guestUpdate(645),
+        guestUpdate(646, { pending: 1, security: 1, app: ["recipes", "0.22.1", "demo/recipes"] }),
+        guestUpdate(647, { pending: 30, security: 9, app: ["jellyfin", "2.4.0", "demo/jellyfin"] }),
+        guestUpdate(648, { pending: 4, app: ["actualbudget", "0.70.0", "demo/actualbudget"] }),
+      ],
+    },
     skills: { ok: false, error: "no skills directories" },
     executorCatalog: {
       ok: true,
       scriptsDir: "/usr/local/community-scripts",
-      apps: ["actualbudget", "grafana", "homeassistant", "vaultwarden"],
+      apps: ["actualbudget", "grafana", "homeassistant", "jellyfin", "linkding"],
     },
   }),
 };
@@ -593,7 +709,7 @@ async function tokensFor(fakes: Fake[]): Promise<Record<string, string>> {
   return known;
 }
 
-const fakes = [mac, studio, vega, pve];
+const fakes = [mac, studio, vega, lyra, pve];
 // Wait for the hub (pnpm dev starts both at once).
 for (let i = 0; i < 60; i++) {
   if (

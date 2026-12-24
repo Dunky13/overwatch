@@ -75,7 +75,7 @@ describe("community-scripts launch plan", () => {
     const stale = {
       uuid: "kea-old",
       subnet: "subnet-uuid",
-      ip_address: "10.100.80.4",
+      ip_address: "10.100.6.4",
       hw_address: "02:AB:CD:00:06:04",
       hostname: "oldapp",
     };
@@ -84,10 +84,10 @@ describe("community-scripts launch plan", () => {
       reservations: [stale],
       overrides: [{ uuid: "ovr-old", hostname: "oldapp", domain: "example.net", server: "10.100.1.1" }],
       subdomains: [{ uuid: "sub-old", FromDomain: "oldapp.example.net" }],
-      handles: [{ uuid: "h-old", subdomain: "sub-old", ToDomain: "10.100.80.4", ToPort: "80" }],
+      handles: [{ uuid: "h-old", subdomain: "sub-old", ToDomain: "10.100.6.4", ToPort: "80" }],
     });
     const p = Plan.parse((await plan("community-scripts.launch", launch)).json());
-    expect(p.reclaim).toMatchObject({ ctid: 604, ip: "10.100.80.4", oldHostname: "oldapp" });
+    expect(p.reclaim).toMatchObject({ ctid: 604, ip: "10.100.6.4", oldHostname: "oldapp" });
     expect(p.reclaim?.records.map((r) => r.kind).toSorted()).toEqual([
       "caddy-handle",
       "caddy-subdomain",
@@ -107,7 +107,7 @@ describe("community-scripts launch plan", () => {
     const { plan } = await setup({
       guests: [],
       reservations: [
-        { uuid: "x", subnet: "s", ip_address: "10.100.80.4", hw_address: "aa:bb:cc:dd:ee:ff", hostname: "printer" },
+        { uuid: "x", subnet: "s", ip_address: "10.100.6.4", hw_address: "aa:bb:cc:dd:ee:ff", hostname: "printer" },
       ],
     });
     const p = Plan.parse((await plan("community-scripts.launch", launch)).json());
@@ -165,7 +165,7 @@ describe("execution", () => {
     expect(r.steps.map((s) => s.status)).toEqual(Array(10).fill("ok"));
     const handle = f.calls.find((c) => c.url.endsWith("/caddy/reverse_proxy/add_handle"));
     expect(JSON.parse(handle?.body ?? "{}")).toMatchObject({
-      handle: { subdomain: "uuid-add_subdomain", ToDomain: "10.100.80.5", ToPort: "5006" },
+      handle: { subdomain: "uuid-add_subdomain", ToDomain: "10.100.6.5", ToPort: "5006" },
     });
     const order = f.calls.map((c) => c.url.replace(/^https:\/\/[^/]+(\/api2\/json|\/api)/, ""));
     expect(order.indexOf("/kea/dhcpv4/add_reservation")).toBeLessThan(
@@ -209,9 +209,74 @@ describe("other actions", () => {
     const p = Plan.parse((await plan("proxmox.power", { vmid: 610, op: "reboot" })).json());
     expect(p.confirm).toBe("grafana");
     expect(p.steps[0]?.request).toMatchObject({ method: "POST", path: "/nodes/pve/lxc/610/status/reboot" });
+    // The web shows one confirm button instead of typing for these step ids.
+    expect(p.steps.map((s) => s.id)).toEqual(["reboot"]);
+    const start = Plan.parse((await plan("proxmox.power", { vmid: 610, op: "start" })).json());
+    expect(start.steps.map((s) => s.id)).toEqual(["start"]);
     f.calls.length = 0;
     expect(ExecutionResult.parse((await execute(p.id, { confirmation: "grafana" })).json()).status).toBe("dry-run");
     expect(f.calls).toHaveLength(0);
+  });
+
+  it("changes exactly the backup job that was asked for and says who stays without a backup", async () => {
+    const { plan } = await setup({
+      guests: [
+        { type: "lxc", vmid: 601, name: "in-job", node: "pve", status: "running" },
+        { type: "lxc", vmid: 610, name: "grafana", node: "pve", status: "running" },
+        { type: "lxc", vmid: 611, name: "left-out", node: "pve", status: "running" },
+      ],
+    });
+    const on = Plan.parse((await plan("proxmox.backup-job", { jobId: "backup-1", enable: true })).json());
+    expect(on.confirm).toBe("backup-1");
+    expect(on.warnings).toEqual([
+      "backup-1 is already on.",
+      "2 other containers and VMs that Overwatch can see are not in backup-1: it does not back them up.",
+    ]);
+    const change = { method: "PUT", path: "/cluster/backup/backup-1" };
+    expect(on.steps.map((x) => x.request)).toMatchObject([{ ...change, body: { enabled: 1 } }]);
+    // Members the job already has are kept, and one that is already in is not added twice.
+    const add = Plan.parse((await plan("proxmox.backup-job", { jobId: "backup-1", addVmids: [610, 601] })).json());
+    expect(add.steps.map((x) => x.request)).toMatchObject([{ ...change, body: { vmid: "601,602,610" } }]);
+    expect((await plan("proxmox.backup-job", { jobId: "backup-1", addVmids: [999] })).statusCode).toBe(404);
+    const useless = { jobId: "backup-1", addVmids: [601] };
+    for (const input of [{ jobId: "..", enable: true }, { jobId: "backup-1" }, useless])
+      expect((await plan("proxmox.backup-job", input)).statusCode).toBe(422);
+  });
+
+  it("keeps members that joined the backup job while a container was being installed", async () => {
+    let members = "601,602";
+    const { plan, execute, f, setTick, db } = await setup(
+      { backupMembers: () => members },
+      { ...fullEnv, OVERWATCH_DRY_RUN: "false" },
+    );
+    // Someone adds 610 while the install runs.
+    setTick(() => {
+      members = "601,602,610";
+      db.update(executorJobs).set({ status: "succeeded", exitCode: 0, logTail: "ok", finishedAt: new Date() }).run();
+    });
+    const p = Plan.parse((await plan("community-scripts.launch", launch)).json());
+    const r = ExecutionResult.parse((await execute(p.id, { confirmation: "budget" })).json());
+    expect(r.status).toBe("succeeded");
+    // The record shows the list that was really sent.
+    expect(r.steps.find((x) => x.stepId === "vzdump")?.response).toMatchObject({ sent: { vmid: "601,602,610,605" } });
+    const put = f.calls.find((c) => c.method === "PUT" && c.url.endsWith("/cluster/backup/backup-1"));
+    expect(JSON.parse(put?.body ?? "{}")).toEqual({ vmid: "601,602,610,605" });
+  });
+
+  it("does not turn a job that now takes everything back into a list", async () => {
+    let members: string | undefined = "601,602";
+    const { plan, execute, f, setTick, db } = await setup(
+      { backupMembers: () => members },
+      { ...fullEnv, OVERWATCH_DRY_RUN: "false" },
+    );
+    setTick(() => {
+      members = undefined;
+      db.update(executorJobs).set({ status: "succeeded", exitCode: 0, logTail: "ok", finishedAt: new Date() }).run();
+    });
+    const p = Plan.parse((await plan("community-scripts.launch", launch)).json());
+    const r = ExecutionResult.parse((await execute(p.id, { confirmation: "budget" })).json());
+    expect(r.steps.find((x) => x.stepId === "vzdump")).toMatchObject({ status: "failed" });
+    expect(f.calls.some((c) => c.method === "PUT")).toBe(false);
   });
 
   it("tailscale remove looks the device up and requires its hostname", async () => {

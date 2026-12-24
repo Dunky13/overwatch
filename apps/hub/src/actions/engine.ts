@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { desc, eq, and } from "drizzle-orm";
+import { desc, eq, and, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { AuditEntry, ExecutionResult, Plan, PlanStep, ReclaimInfo, StepResult } from "@overwatch/protocol";
 import type { Db } from "../db/client.ts";
-import { actionPlans, auditLog, executorJobs, hosts } from "../db/schema.ts";
+import { actionPlans, auditLog, executorJobs } from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
 import { Json, parseJson, toJson } from "../json.ts";
-import { parseRoles } from "../integrations/daemons/hosts.ts";
+import type { HttpClient } from "../http.ts";
 import { OpnWrite } from "../integrations/opnsense/index.ts";
-import { cancelPending, JOB_WAIT_MS } from "../jobs.ts";
+import { cancelPending, JOB_QUEUE_MAX_AGE_MS, JOB_WAIT_MS, updatingPi } from "../jobs.ts";
 import { resolveRefs } from "./refs.ts";
 import { PlanError, type Action, type ActionContext } from "./types.ts";
 
@@ -83,7 +83,37 @@ export function toPlan(row: PlanRow, now: Date): Plan {
 
 export function getPlan(db: Db, id: string, now: Date): Plan | null {
   const row = db.select().from(actionPlans).where(eq(actionPlans.id, id)).get();
-  return row ? toPlan(row, now) : null;
+  if (!row) return null;
+  const plan = toPlan(row, now);
+  const live = liveState(db, plan);
+  return live ? { ...plan, live } : plan;
+}
+
+const LIVE_LOG = 8000;
+
+function liveState(db: Db, plan: Plan): Plan["live"] {
+  const e = plan.execution;
+  if (plan.status !== "executing" || !e) return undefined;
+  if (waiting.has(plan.id)) {
+    const front = db
+      .select()
+      .from(actionPlans)
+      .where(and(eq(actionPlans.status, "executing"), eq(actionPlans.actionId, plan.actionId)))
+      .all()
+      .find((p) => !waiting.has(p.id));
+    return { state: "waiting", since: e.startedAt, waitsFor: front?.title ?? null, log: "" };
+  }
+  const job = db
+    .select()
+    .from(executorJobs)
+    .where(and(eq(executorJobs.planId, plan.id), inArray(executorJobs.status, ["queued", "assigned", "running"])))
+    .get();
+  return {
+    state: job?.status === "queued" ? "starting" : "running",
+    since: (job?.assignedAt ?? job?.createdAt)?.toISOString() ?? e.steps.at(-1)?.finishedAt ?? e.startedAt,
+    waitsFor: null,
+    log: job?.logTail.slice(-LIVE_LOG) ?? "",
+  };
 }
 
 export function listPlans(db: Db, now: Date, limit = 50): Plan[] {
@@ -144,15 +174,9 @@ export async function createPlan(
   return plan;
 }
 
-function chooseExecutorHost(db: Db): string {
-  for (const h of db.select().from(hosts).where(eq(hosts.executor, true)).all()) {
-    if (parseRoles(h).includes("pve")) return h.id;
-  }
-  throw new Error("no host with role pve and executor enabled");
-}
-
-const HOST_TARGETED_KINDS = new Set<string>(["skill-settings", "queue-order"]);
-const SKILL_JOB_WAIT_MS = 5 * 60_000;
+// Applied on the host's next report (seconds), unlike an install or an update that runs for minutes.
+const REPORT_JOB_KINDS = new Set<string>(["skill-settings", "queue-order", "wake"]);
+const REPORT_JOB_WAIT_MS = 5 * 60_000;
 const JobStatus = z.enum(["queued", "assigned", "running", "succeeded", "failed", "cancelled"]);
 
 type ExecutorStep = Extract<PlanStep["request"], { kind: "executor" }>;
@@ -163,10 +187,8 @@ async function runExecutorStep(
   planId: string,
   spec: ExecutorStep,
 ): Promise<{ ok: boolean; response: Json }> {
-  // Host-targeted jobs go to the named host on its next report; installs go to the PVE executor host.
-  const hostTargeted = HOST_TARGETED_KINDS.has(spec.spec.kind);
-  if (hostTargeted && !spec.hostId) throw new Error(`a ${spec.spec.kind} job needs a target host`);
-  const hostId = hostTargeted && spec.hostId ? spec.hostId : chooseExecutorHost(ctx.db);
+  if (!spec.hostId) throw new Error(`a ${spec.spec.kind} job needs a target host`);
+  const hostId = spec.hostId;
   const jobId = randomUUID();
   ctx.db
     .insert(executorJobs)
@@ -180,8 +202,9 @@ async function runExecutorStep(
       createdAt: ctx.now(),
     })
     .run();
-  // A settings edit is applied on the host's next report (seconds), not a long install.
-  const deadline = ctx.now().getTime() + (hostTargeted ? SKILL_JOB_WAIT_MS : JOB_WAIT_MS);
+  if (spec.whenOn) return { ok: true, response: { jobId, status: "waits until the machine is on" } };
+  const waitMs = REPORT_JOB_KINDS.has(spec.spec.kind) ? REPORT_JOB_WAIT_MS : JOB_WAIT_MS;
+  let since = ctx.now().getTime();
   for (;;) {
     const row = ctx.db.select().from(executorJobs).where(eq(executorJobs.id, jobId)).get();
     const status = row ? JobStatus.parse(row.status) : "failed";
@@ -191,7 +214,12 @@ async function runExecutorStep(
         response: { jobId, status, exitCode: row.exitCode, logTail: row.logTail.slice(-4000) },
       };
     }
-    if (ctx.now().getTime() > deadline) {
+    // A Pi waiting for its turn is not late: another one may be updating for longer than a job may be queued.
+    if (spec.spec.kind === "host.update" && status === "queued" && updatingPi(ctx.db, ctx.now()) !== null)
+      since = ctx.now().getTime();
+    const waited = ctx.now().getTime() - since;
+    // The daemon is never given a job that was queued this long, so waiting on is pointless.
+    if (waited > waitMs || (status === "queued" && waited > JOB_QUEUE_MAX_AGE_MS)) {
       // Never leave a job a daemon could still pick up after the plan has failed.
       const cancelled = cancelPending(ctx.db, { id: jobId }) === 1;
       return { ok: false, response: { jobId, status: "timeout", cancelled } };
@@ -219,6 +247,27 @@ async function runVerify(ctx: ActionContext, step: VerifyStep): Promise<{ ok: bo
   return { ok: false, response: { url: step.url, attempts: step.attempts, lastError: last } };
 }
 
+const CurrentResource = z.object({ data: z.record(z.string(), z.json()) });
+type HttpStep = Extract<PlanStep["request"], { kind: "http" }>;
+
+// An install takes minutes, so the list read while planning may be old: writing that back would drop newer members.
+async function withCurrentList(client: HttpClient, req: HttpStep, body: Json | undefined): Promise<Json | undefined> {
+  if (!req.addToList) return body;
+  const { field, values } = req.addToList;
+  const planned = z.record(z.string(), z.json()).parse(body);
+  const now = (await client.get(req.path, CurrentResource)).data[field];
+  // A list that had others and is now gone means the resource picks its members another way: do not turn that off.
+  if (now === undefined && planned[field] !== values.join(","))
+    throw new Error(`${req.path} no longer has a "${field}" list; it was changed meanwhile, so nothing was written`);
+  const current = z
+    .string()
+    .default("")
+    .parse(now)
+    .split(",")
+    .flatMap((s) => (s.trim() ? [s.trim()] : []));
+  return { ...planned, [field]: [...new Set([...current, ...values])].join(",") };
+}
+
 const WriteResponse = z.json();
 function checkWrite(target: string, response: Json): string | null {
   if (target === "opnsense") {
@@ -231,6 +280,11 @@ function checkWrite(target: string, response: Json): string | null {
   }
   return null;
 }
+
+// Plans asked to execute, executions per action, and the plans that wait for their turn.
+const inFlight = new Set<string>();
+const active = new Map<string, number>();
+const waiting = new Set<string>();
 
 // Executions of the same action never overlap (two plans must not take the same CTID).
 const lockTails = new Map<string, Promise<unknown>>();
@@ -271,7 +325,7 @@ export function recoverInterrupted(db: Db, now: Date): number {
     failPlan(
       db,
       r.id,
-      "hub restarted while this plan was executing; any running install was told to stop. Check Proxmox for a partial container and Kea for the reservation before re-planning",
+      "hub restarted while this plan was executing; any running install was told to stop, a running container or Pi update finishes on its own. Check Proxmox for a partial container and Kea for the reservation before re-planning",
       now,
     );
   return rows.length;
@@ -309,11 +363,64 @@ export async function executePlan(
   opts: ExecuteOpts,
   bus: EventBus,
 ): Promise<ExecutionResult> {
-  const dryRun = ctx.env.dryRun;
   // Dry runs touch nothing, so they don't queue; live executions of one action are serialised.
-  return dryRun
-    ? runExecution(db, ctx, action, planId, opts, bus)
-    : withLock(action?.id ?? planId, () => runExecution(db, ctx, action, planId, opts, bus));
+  if (ctx.env.dryRun) return runExecution(db, ctx, action, planId, opts, bus);
+  // A second tap must not queue the same plan behind itself.
+  if (inFlight.has(planId)) throw new PlanError("plan is already executing", 409);
+  const key = action?.id ?? planId;
+  const ahead = active.get(key) ?? 0;
+  if (ahead > 0) {
+    // It may take long before its turn comes: check it and mark it started now, so the page can say what it waits for.
+    checkPlan(db, planId, opts, ctx.now());
+    waiting.add(planId);
+    const startedAt = ctx.now().toISOString();
+    const exec: ExecutionResult = { planId, dryRun: false, status: "running", steps: [], startedAt, finishedAt: null };
+    db.update(actionPlans)
+      .set({ status: "executing", execution: JSON.stringify(exec) })
+      .where(eq(actionPlans.id, planId))
+      .run();
+    bus.emit("plan", planId, ctx.now());
+  }
+  inFlight.add(planId);
+  active.set(key, ahead + 1);
+  try {
+    return await withLock(key, () => runExecution(db, ctx, action, planId, opts, bus));
+  } finally {
+    inFlight.delete(planId);
+    active.set(key, (active.get(key) ?? 1) - 1);
+  }
+}
+
+function checkPlan(db: Db, planId: string, opts: ExecuteOpts, now: Date): Plan {
+  const plan = getPlan(db, planId, now);
+  if (!plan) throw new PlanError("plan not found", 404);
+  if (plan.status === "expired") throw new PlanError("plan expired; create a new plan", 409);
+  if (plan.status === "dry-run-complete")
+    throw new PlanError("this plan was already dry-run executed; create a new plan to run it for real", 409);
+  if (plan.status !== "planned") throw new PlanError(`plan is ${plan.status}`, 409);
+  if (opts.confirmation !== plan.confirm) throw new PlanError("confirmation text does not match the plan", 422);
+  if (plan.reclaim && opts.reclaimConfirmation !== plan.reclaim.confirm)
+    throw new PlanError("this plan reclaims an existing allocation: reclaimConfirmation must match exactly", 422);
+  return plan;
+}
+
+/** What this plan waited for went wrong: it was confirmed without knowing that. */
+function assertNoneFailed(db: Db, plan: Plan): void {
+  const since = plan.execution?.startedAt ?? plan.createdAt;
+  const failed = db
+    .select()
+    .from(actionPlans)
+    .where(and(eq(actionPlans.status, "failed"), eq(actionPlans.actionId, plan.actionId)))
+    .all()
+    .find((p) => {
+      const end = p.execution ? parseJson(p.execution, ExecutionResult).finishedAt : null;
+      return end !== null && Date.parse(end) >= Date.parse(since);
+    });
+  if (failed)
+    throw new PlanError(
+      `Nothing was executed: "${failed.title}" failed while this one waited for it. Look at that first, then plan this again.`,
+      409,
+    );
 }
 
 async function runExecution(
@@ -324,19 +431,26 @@ async function runExecution(
   opts: ExecuteOpts,
   bus: EventBus,
 ): Promise<ExecutionResult> {
-  const now = ctx.now();
-  const plan = getPlan(db, planId, now);
-  if (!plan) throw new PlanError("plan not found", 404);
-  if (plan.status === "expired") throw new PlanError("plan expired; create a new plan", 409);
-  if (plan.status === "dry-run-complete")
-    throw new PlanError("this plan was already dry-run executed; create a new plan to run it for real", 409);
-  if (plan.status !== "planned") throw new PlanError(`plan is ${plan.status}`, 409);
-  if (opts.confirmation !== plan.confirm) throw new PlanError("confirmation text does not match the plan", 422);
-  if (plan.reclaim && opts.reclaimConfirmation !== plan.reclaim.confirm)
-    throw new PlanError("this plan reclaims an existing allocation: reclaimConfirmation must match exactly", 422);
+  // One that waited for its turn was checked and marked as executing when it was confirmed.
+  const waited = waiting.has(planId);
+  const row = waited ? getPlan(db, planId, ctx.now()) : null;
+  const plan = row ?? checkPlan(db, planId, opts, ctx.now());
 
   const dryRun = ctx.env.dryRun;
-  if (!dryRun) await assertUnchanged(action, plan, ctx);
+  if (!dryRun) {
+    try {
+      if (waited) assertNoneFailed(db, plan);
+      await assertUnchanged(action, plan, ctx);
+    } catch (e) {
+      if (waited) {
+        failPlan(db, planId, e instanceof Error ? e.message : String(e), ctx.now());
+        bus.emit("plan", planId, ctx.now());
+      }
+      throw e;
+    } finally {
+      waiting.delete(planId);
+    }
+  }
 
   const startedAt = ctx.now().toISOString();
   const results: StepResult[] = [];
@@ -359,7 +473,8 @@ async function runExecution(
     return exec;
   };
 
-  if (!dryRun) {
+  if (!dryRun && waited) persist("running", null);
+  else if (!dryRun) {
     const claimed = db
       .update(actionPlans)
       .set({ status: "executing" })
@@ -394,17 +509,22 @@ async function runExecution(
         } else if (req.kind === "http") {
           const client = ctx.http(req.target);
           if (!client) throw new Error(`${req.target} integration is not configured`);
-          const body = resolveRefs(req.body, responses);
-          const response = await client.request(
-            {
-              method: req.method,
-              path: req.path,
-              query: req.query,
-              contentType: req.contentType,
-              ...(body !== undefined ? { body } : {}),
-            },
-            WriteResponse,
-          );
+          const send = async () => {
+            const body = await withCurrentList(client, req, resolveRefs(req.body, responses));
+            const response = await client.request(
+              {
+                method: req.method,
+                path: req.path,
+                query: req.query,
+                contentType: req.contentType,
+                ...(body !== undefined ? { body } : {}),
+              },
+              WriteResponse,
+            );
+            return { body, response };
+          };
+          // Two plans adding to one list take turns, or the second would write back a list without the first's members.
+          const { body, response } = await (req.addToList ? withLock(`list:${req.path}`, send) : send());
           const problem = checkWrite(req.target, response);
           responses.set(step.id, response);
           if (problem) failed = true;
@@ -412,7 +532,8 @@ async function runExecution(
             stepId: step.id,
             status: problem ? "failed" : "ok",
             ...(problem ? { error: problem } : {}),
-            response,
+            // What a merged list became is only known here, so the record keeps it.
+            response: req.addToList ? { sent: body ?? null, response } : response,
             startedAt: t0,
             finishedAt: ctx.now().toISOString(),
           });

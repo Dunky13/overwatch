@@ -47,6 +47,7 @@ export function unmonitoredFor(deps: AppDeps) {
         .map((d) => d.key),
     ),
     publicUrl: deps.env.publicUrl,
+    lanes: deps.env.site.lanes,
   });
 }
 

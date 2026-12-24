@@ -16,6 +16,7 @@ pub struct SystemSample {
     swap_used_bytes: u64,
     swap_total_bytes: u64,
     disks: Vec<Disk>,
+    addresses: Vec<String>,
     net: Vec<Net>,
     temperatures_c: Vec<Temp>,
     top_processes: Vec<Proc>,
@@ -170,6 +171,7 @@ impl Sys {
             swap_used_bytes: s.used_swap(),
             swap_total_bytes: s.total_swap(),
             disks: self.disks.clone(),
+            addresses: ipv4_networks(&self.net).map(|(a, p)| format!("{a}/{p}")).collect(),
             net,
             temperatures_c: self.temps.clone(),
             top_processes: procs,
@@ -178,6 +180,15 @@ impl Sys {
             gpu_error: gpus.err(),
         }))
     }
+}
+
+/// IPv4 address and prefix length of every interface that is up, without loopback, link-local and point-to-point ones.
+pub fn ipv4_networks(net: &Networks) -> impl Iterator<Item = (std::net::Ipv4Addr, u8)> + '_ {
+    let up = |d: &sysinfo::NetworkData| !matches!(d.operational_state(), sysinfo::InterfaceOperationalState::Down);
+    net.iter().filter(move |(_, d)| up(d)).flat_map(|(_, d)| d.ip_networks()).filter_map(|n| match n.addr {
+        std::net::IpAddr::V4(a) if !a.is_loopback() && !a.is_link_local() && n.prefix <= 30 => Some((a, n.prefix)),
+        _ => None,
+    })
 }
 
 fn pseudo_mount(mount: &str, fs: &str) -> bool {

@@ -1,6 +1,6 @@
 [package]
 name = "overwatchd"
-version = "0.1.4"
+version = "0.1.7"
 edition = "2021"
 description = "Overwatch homelab daemon: collects host facts and pushes them to the hub"
 license = "MIT"

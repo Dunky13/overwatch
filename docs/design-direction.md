@@ -5,9 +5,39 @@
 Inspiration: the fleet dashboards shown in https://youtu.be/Wr4er9npv5c (≈ 08:30–16:20). We adopt
 their **principles**, not their look: Overwatch keeps its own name, palette, and glyphs.
 
+## Finding your way (owner request 2026-12-22: "significantly easier to use", also on a phone)
+
+These come first where they differ from the older principles below.
+
+- **Five areas, the same everywhere:** Home, Homelab, Machines, Code, Tools. Top bar on desktop, bottom bar on phones, and a
+  strip with the pages of the current area. `apps/web/src/nav.ts` is the only map; the bars, the strip and search read it.
+- **Problems first.** Home opens with one sentence and the list of what needs you, each with its explanation in view. Numbers
+  come after. A page starts with KPIs only when they say something its content does not.
+- **One row per kind of loose end.** Uncommitted work, branches never pushed, projects without a remote and failed agent jobs
+  come by the dozen; Home shows each kind once and links to the list. A cancelled job is not a failure.
+- **Home answers "what is going on, where?"** What needs you, then what runs now and on which machine, then what finished in the
+  last day and how. Numbers come last.
+- **Off on purpose is not a problem.** A machine the cluster took out of service before it went silent is "switched off on purpose",
+  everywhere. A machine that just vanished is "not responding".
+- **Home fixes what it can.** When one action solves an item, its row has the button. A tap asks one question with what will happen and
+  its warnings, a second starts it, and the row shows how it goes. `apps/web/src/fixRow.tsx` lists these items.
+- **One problem, one button.** When a single action solves it, the other ways move under a fold.
+- **Numbers agree.** A count on Home is the count on the page it opens.
+- **Judge a page with real data.** Demo data hid that Home listed 110 items.
+- **A thing has a page.** Everything about one container (state, updates, backup, who can open it, notices, actions) is on
+  `/homelab/guests/:vmid`, and what could not be checked says so instead of looking fine. Everything about one project (loose
+  ends, agents, jobs, CI, where it is checked out, cost) is on `/projects?host=&path=`, which every link to a project opens.
+- **A project is its remote.** Its page covers the worktrees and the clones on other machines with the same git remote. Agent
+  jobs report only a name: one that two repositories on a machine share is left out, and the page says so.
+- **Search goes anywhere** (`⌘K`, `/`, or the button): containers, machines, projects, sites, pages and common tasks.
+- **A problem has its fix next to it**, or says where to fix it.
+- **A plan keeps its place.** Reviewing a plan shows only the plan, with a way back to where it was opened.
+- **Plain words:** container, machine, uncommitted. Technical requests sit behind "Technical details".
+- **Phones:** rows instead of cards, nothing important in a tooltip, 44 px targets, 16 px fields (iOS zooms in below that).
+
 ## Principles
 
-1. **Numbers first, words last.** Every page opens with a row of 3–4 KPIs: a tiny label with icon,
+1. **Numbers over words.** A KPI row, where a page has one, holds 3–4 KPIs: a tiny label with icon,
    one **big numeral** (≈ 40 px, tabular, unit in small muted text, e.g. `13 / 13`, `421.2 GiB`),
    one short muted caption (`5 running · 29 queued`), and a mini glyph on the right that encodes the
    same value visually: a **segment meter** (one tick per host/worker, lit = healthy) or a **ring
@@ -25,8 +55,7 @@ their **principles**, not their look: Overwatch keeps its own name, palette, and
    chevron. Projects, hosts, threads the same.
 6. **Inline progress rows** for anything partial: `Cluster  ▬▬▬▬▬▬░░░  7 / 9 nodes ready ›`.
 7. **Calm canvas.** Near-black background (light theme equivalent), generous whitespace, centred
-   content column (max ≈ 1040 px), top navigation on desktop (bottom tab bar on mobile), page
-   header with title + `● Live`, clock, refresh, theme toggle. Monospace only for small metadata
+   content column (max ≈ 1080 px), top bar with the areas, `● Live` and search. The theme is in Settings. Monospace only for small metadata
    captions and numbers in tables. Gridlines faint (25/50/75 %).
 8. **Text is secondary detail.** Explanations, paths and raw values go into the drill-down page or
    a `title`/hover, never into the overview.
@@ -35,13 +64,13 @@ their **principles**, not their look: Overwatch keeps its own name, palette, and
 
 | Page | KPIs | Hero visual | Secondary |
 |---|---|---|---|
-| Overview | Hosts reporting (segment meter) · Agent jobs running/queued (segment meter) · Worst disk free (ring) · Dirty projects / total (ring) | CPU (or net) across hosts, last hour, bar chart, host-coloured; toggle metric | Needs attention list; inline rows for Cluster, Proxmox guests, CI; Services rows (Proxmox, OPNsense, Forges, k3s, Tailscale, T3 Code, Agent queue) |
+| Home | Tiles beside the list: machines, containers, fullest disk, internet, cluster, agent jobs, CI, uncommitted work | The attention list under a one-sentence headline | Fix with agent; recent work |
 | Agent queue | Running · Queued · Failed 24 h · Hosts busy (Running, Queued and Hosts busy count command jobs only, not leases; lane headers show slot use) | **Flow ribbons: project queues (left) → hosts (right)**, ribbons coloured by host, line style = state (running/waiting) | Host list with `2 / 2 busy`, peak memory |
-| Storage | Used of total + free | One stacked bar of all capacity coloured by host, then **per-host horizontal bars** with 25/50/75 gridlines, `used %`, `free`; tabs `All · Low space n`; sort | Proxmox storages, NAS |
-| Hosts | Online · Avg CPU · Avg mem · Throttled | Small multiples: one sparkline tile per host in its colour | Host rows; detail page = KPIs + CPU/mem/net charts + disks bars + generic sections tree |
+| Storage | None: the total heads the bar | One stacked bar of all capacity coloured by host, then **per-host horizontal bars** with 25/50/75 gridlines, `used %`, `free`; tabs `All · Low space n`; sort | Proxmox storages, NAS |
+| Machines | None | Machine rows with CPU, memory and GPU bars | Last hour per machine (CPU, memory, network); machines without the daemon; detail page as before |
 | Projects | Dirty · Unpushed · No remote · Stale · Untracked | Activity strip: last-commit recency per project as a dot timeline (x = days ago), coloured by host | Project rows with branch, ahead/behind glyph (↑3 ↓1), modified count chip |
 | Dev / Threads | Threads 24 h (in N projects) · Failing CI · Queued CI (oldest) · Open PRs | Stacked bars per day by source (T3 / Claude / Codex); range tabs Today · 7d · 30d · 90d | Triad lists **Projects / Hosts / Sources** each row: name, mini sparkline, count, share % |
-| Homelab | Guests running · WAN latency · DHCP leases · Tailscale online | Proxmox node capacity bars + gateway latency chart | Guest rows with power actions |
+| Homelab | None: counts sit on the section strip | The list each section is about | Container page with checks, details and 24 h charts |
 | Cluster | Nodes ready (segment meter) · Pods · Restarts 24 h · Throttled Pis | Node tiles in a rack-like grid (CPU/mem/temp meters per Pi) | Not-ready workloads, events |
 | Skills | Total · Unique · Duplicates | Bar per ecosystem (claude / agents / codex / plugin) | Searchable rows, duplicate groups |
 

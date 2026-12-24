@@ -17,6 +17,13 @@ const Node = z.looseObject({
   maxmem: n,
   uptime: n,
 });
+/**
+ * No room for an update, which downloads and unpacks before it removes the old files. Small disks are normal for small
+ * containers, so little space alone is not enough. Proxmox reports 0 when it does not know.
+ */
+export const noRoom = (g: { disk: number; maxdisk: number }): boolean =>
+  g.maxdisk > 0 && g.maxdisk - g.disk < 500e6 && g.disk / g.maxdisk > 0.7;
+
 const Resource = z.looseObject({
   type: z.string(),
   vmid: z.number().int().optional(),
@@ -51,6 +58,45 @@ export const ProxmoxResources = data(z.array(Resource));
 export const ProxmoxTasks = data(z.array(Task));
 // /cluster/nextid answers a numeric string.
 export const ProxmoxNextId = data(z.coerce.number().int());
+
+const LxcConfig = data(
+  z.looseObject({
+    unprivileged: z.coerce.number().optional(),
+    onboot: z.coerce.number().optional(),
+    net0: z.string().optional(),
+  }),
+);
+const CONFIG_CONCURRENCY = 4;
+
+/** `name=eth0,bridge=vmbr2,hwaddr=...,ip=dhcp,tag=6` */
+export function parseLxcConfig(c: z.infer<typeof LxcConfig>["data"]): NonNullable<Guest["config"]> {
+  const net = new Map((c.net0 ?? "").split(",").flatMap((p) => (p.includes("=") ? [splitOnce(p)] : [])));
+  const tag = Number(net.get("tag"));
+  const ip = net.get("ip")?.split("/")[0];
+  return {
+    unprivileged: c.unprivileged === 1,
+    onboot: c.onboot === 1,
+    bridge: net.get("bridge") ?? null,
+    vlan: Number.isInteger(tag) ? tag : null,
+    mac: net.get("hwaddr")?.toLowerCase() ?? null,
+    ip: ip && /^\d/.test(ip) ? ip : null,
+  };
+}
+const splitOnce = (p: string): [string, string] => [p.slice(0, p.indexOf("=")), p.slice(p.indexOf("=") + 1)];
+
+// Extra detail per container: one that cannot be read just has no `config`.
+async function readConfigs(client: HttpClient, guests: Guest[]): Promise<void> {
+  const queue = guests.filter((g) => g.type === "lxc" && !g.template);
+  const worker = async () => {
+    for (let g = queue.shift(); g; g = queue.shift()) {
+      const res = await client
+        .get(`/nodes/${encodeURIComponent(g.node)}/lxc/${g.vmid}/config`, LxcConfig)
+        .catch(() => null);
+      if (res) g.config = parseLxcConfig(res.data);
+    }
+  };
+  await Promise.all(Array.from({ length: CONFIG_CONCURRENCY }, worker));
+}
 
 export const proxmox = defineIntegration({
   id: "proxmox",
@@ -113,6 +159,7 @@ export const proxmox = defineIntegration({
           ]
         : [];
     });
+    await readConfigs(client, guests);
     // Backup status is extra: if it cannot be read, the rest of the snapshot still stands and Attention says so.
     let backupsError: string | undefined;
     const backups = await collectBackups(

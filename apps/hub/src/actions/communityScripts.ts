@@ -1,69 +1,31 @@
 import { z } from "zod";
 import type { PlanStep, ReclaimInfo } from "@overwatch/protocol";
 import type { Json } from "../json.ts";
-import { executorMirror } from "./mirror.ts";
-import {
-  field,
-  OPNSENSE,
-  Rows,
-  toOverride,
-  toReservation,
-  type KeaReservation,
-} from "../integrations/opnsense/index.ts";
+import { nodeMirror } from "./mirror.ts";
+import { allocate, laneSubnet } from "../lanes.ts";
+import { field, OPNSENSE, Rows, toOverride, toReservation } from "../integrations/opnsense/index.ts";
 import { ProxmoxResources } from "../integrations/proxmox/index.ts";
 import { defineAction, notConfigured, PlanError, requireHttp, type ActionContext, type PlanDraft } from "./types.ts";
 
 const Input = z.object({
+  // Proxmox node to create the container on; one of SITE_LANES. Default: the first lane.
+  node: z.string().optional(),
   app: z.string().regex(/^[a-z0-9-]+$/),
   hostname: z.string().regex(/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/),
   exposure: z.enum(["gated", "open", "none"]).default("gated"),
   port: z.number().int().min(1).max(65535).optional(),
 });
 
-export const MIN_N = 4;
-export const MAX_N = 99;
-
-// CTID 6NN <-> 10.100.80.NN <-> 02:ab:cd:00:06:NN; the decimal octet is used as a literal hex pair, so only 04..99 is valid.
-export function deriveIdentity(n: number, subnetPrefix = "10.100.80") {
-  if (!Number.isInteger(n) || n < MIN_N || n > MAX_N)
-    throw new PlanError(`identity convention is only valid for 04..99, got ${n}`);
-  const nn = String(n).padStart(2, "0");
-  return { n, ctid: 600 + n, ip: `${subnetPrefix}.${n}`, mac: `02:ab:cd:00:06:${nn}` };
-}
-
-export type Allocation = ReturnType<typeof deriveIdentity> & { reclaim: KeaReservation | null };
-
-// Lowest N whose CTID is unused by any CT/VM (stopped included) and whose Kea state is free or reclaimable.
-export function allocate(
-  usedVmids: ReadonlySet<number>,
-  reservations: readonly KeaReservation[],
-  subnetPrefix = "10.100.80",
-): Allocation {
-  for (let n = MIN_N; n <= MAX_N; n++) {
-    const id = deriveIdentity(n, subnetPrefix);
-    if (usedVmids.has(id.ctid)) continue;
-    const atIp = reservations.find((r) => r.ip === id.ip);
-    if (atIp && atIp.mac !== id.mac) continue; // someone else owns this address: skip, never steal
-    if (reservations.some((r) => r.mac === id.mac && r.ip !== id.ip)) continue; // convention MAC already bound elsewhere
-    return { ...id, reclaim: atIp ?? null };
-  }
-  throw new PlanError(
-    `no free slot between ${MIN_N} and ${MAX_N} (all CTIDs 6${String(MIN_N).padStart(2, "0")}..6${MAX_N} are used or owned by other MACs)`,
-    409,
-  );
-}
-
-const subnetPrefixOf = (cidr: string): string => {
-  const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.0\/24$/.exec(cidr);
-  if (!m || m[1] === undefined) throw new PlanError(`SITE_KEA_SUBNET must be an IPv4 /24 (got ${cidr})`, 409);
-  return m[1];
-};
-
-const BackupJob = z.object({
+export const BackupJob = z.object({
   data: z.looseObject({
     vmid: z.string().optional(),
     all: z.union([z.number(), z.boolean()]).optional(),
     pool: z.string().optional(),
+    // Set when the job only runs on one node.
+    node: z.string().optional(),
+    storage: z.string().optional(),
+    // Absent means enabled.
+    enabled: z.coerce.number().optional(),
   }),
 });
 
@@ -71,12 +33,17 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   const { site } = ctx.env;
   const pve = requireHttp(ctx, "proxmox");
   const opn = requireHttp(ctx, "opnsense");
+  const lane = input.node === undefined ? site.lanes[0] : site.lanes.find((l) => l.node === input.node);
+  if (!lane)
+    throw new PlanError(
+      `${input.node ?? "No node"} is not in SITE_LANES (${site.lanes.map((l) => l.node).join(", ")})`,
+    );
   // The PVE host's local mirror is the authority; the remote catalog only adds display metadata and a default port.
-  const mirror = executorMirror(ctx.db);
+  const mirror = nodeMirror(ctx.db, lane.node);
   if ("error" in mirror) throw new PlanError(mirror.error, 409);
   if (!mirror.apps.includes(input.app))
     throw new PlanError(
-      `app ${input.app} is not in the PVE host's script mirror (${mirror.scriptsDir}/ct, ${mirror.apps.length} apps)`,
+      `app ${input.app} is not in the script mirror on ${lane.node} (${mirror.scriptsDir}/ct, ${mirror.apps.length} apps)`,
       404,
     );
   const meta = ctx.catalog ? await ctx.catalog.get(input.app).catch(() => null) : null;
@@ -88,19 +55,19 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   if (publish && site.localDns === "unbound" && !site.caddyIp)
     throw new PlanError("SITE_CADDY_IP is required to publish a hostname with SITE_LOCAL_DNS=unbound", 409);
 
-  const prefix = subnetPrefixOf(site.keaSubnet);
   const fqdn = `${input.hostname}.${site.domain}`;
   const guests = (await pve.get("/cluster/resources", ProxmoxResources, { type: "vm" })).data;
   const used = new Set(guests.flatMap((g) => (g.vmid === undefined ? [] : [g.vmid])));
   const reservations = (await opn.get(OPNSENSE.keaReservations, Rows)).rows.map(toReservation);
-  const alloc = allocate(used, reservations, prefix);
+  const alloc = allocate(lane.vlan, used, reservations);
   const warnings: string[] = [];
   if (guests.some((g) => g.name === input.hostname))
     warnings.push(`A guest named ${input.hostname} already exists in Proxmox.`);
 
   const subnets = (await opn.get(OPNSENSE.keaSubnets, Rows)).rows;
-  const subnet = subnets.find((s) => field(s, "subnet") === site.keaSubnet);
-  if (!subnet) throw new PlanError(`Kea has no subnet ${site.keaSubnet}`, 409);
+  const cidr = laneSubnet(lane.vlan);
+  const subnet = subnets.find((s) => field(s, "subnet") === cidr);
+  if (!subnet) throw new PlanError(`Kea has no subnet ${cidr}`, 409);
 
   const [overrides, domains, subdomains, handles, accessLists] = await Promise.all([
     opn.get(OPNSENSE.unboundOverrides, Rows),
@@ -168,6 +135,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     method: "GET" | "POST" | "PUT" | "DELETE",
     path: string,
     body?: Json,
+    addToList?: { field: string; values: string[] },
   ): void => {
     steps.push({
       id,
@@ -180,6 +148,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
         query: {},
         contentType: "json",
         ...(body !== undefined ? { body } : {}),
+        ...(addToList ? { addToList } : {}),
       },
     });
   };
@@ -196,7 +165,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   if (alloc.reclaim) {
     http(
       "kea-reserve",
-      `Rename Kea reservation ${alloc.ip} (${alloc.mac}) to ${input.hostname}`,
+      `Rename the DHCP reservation of ${alloc.ip} (${alloc.mac}) to ${input.hostname}`,
       "opnsense",
       "POST",
       `/kea/dhcpv4/set_reservation/${alloc.reclaim.uuid}`,
@@ -205,25 +174,28 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   } else {
     http(
       "kea-reserve",
-      `Create Kea reservation ${alloc.ip} (${alloc.mac}) for ${input.hostname}`,
+      `Reserve ${alloc.ip} for ${input.hostname} in DHCP (${alloc.mac})`,
       "opnsense",
       "POST",
       "/kea/dhcpv4/add_reservation",
       reservation,
     );
   }
-  http("kea-apply", "Apply Kea configuration", "opnsense", "POST", "/kea/service/reconfigure", {});
+  http("kea-apply", "Apply the DHCP change", "opnsense", "POST", "/kea/service/reconfigure", {});
   steps.push({
     id: "install",
-    description: `Run community-scripts ${input.app} on the PVE host as CTID ${alloc.ctid} (hostname ${input.hostname}, MAC ${alloc.mac})`,
+    description: `Create container ${alloc.ctid} on ${lane.node} and install ${input.app} from community-scripts (hostname ${input.hostname}, MAC ${alloc.mac}, ${lane.bridge} VLAN ${lane.vlan})`,
     request: {
       kind: "executor",
+      hostId: mirror.hostId,
       spec: {
         kind: "community-script.install",
         app: input.app,
         ctid: alloc.ctid,
         hostname: input.hostname,
         mac: alloc.mac,
+        bridge: lane.bridge,
+        vlan: lane.vlan,
       },
     },
   });
@@ -241,7 +213,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   reclaimRows.handles.forEach((u, i) =>
     http(
       `caddy-del-handle-${i + 1}`,
-      "Delete the old Caddy handle (reclaim)",
+      "Delete the old Caddy route",
       "opnsense",
       "POST",
       `/caddy/reverse_proxy/del_handle/${u}`,
@@ -251,7 +223,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   reclaimRows.subdomains.forEach((u, i) =>
     http(
       `caddy-del-subdomain-${i + 1}`,
-      "Delete the old Caddy subdomain (reclaim)",
+      "Delete the old Caddy hostname",
       "opnsense",
       "POST",
       `/caddy/reverse_proxy/del_subdomain/${u}`,
@@ -263,7 +235,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     if (reclaimRows.overrides.length > 0)
       http("unbound-apply", "Apply Unbound configuration", "opnsense", "POST", "/unbound/service/reconfigure", {});
     if (reclaimRows.subdomains.length + reclaimRows.handles.length > 0)
-      http("caddy-apply", "Apply Caddy configuration", "opnsense", "POST", "/caddy/service/reconfigure", {});
+      http("caddy-apply", "Apply the Caddy change", "opnsense", "POST", "/caddy/service/reconfigure", {});
   }
 
   if (publish) {
@@ -320,32 +292,25 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     }
     http(
       "caddy-subdomain",
-      `Add Caddy subdomain ${fqdn} (${input.exposure === "gated" ? `access list "${site.accessList}"` : "open to everyone"})`,
+      `Publish ${fqdn} in Caddy (${input.exposure === "gated" ? `access list "${site.accessList}"` : "open to everyone"})`,
       "opnsense",
       "POST",
       "/caddy/reverse_proxy/add_subdomain",
       { subdomain: { reverse: reverse.uuid, FromDomain: fqdn, accesslist, Description: `overwatch: ${input.app}` } },
     );
-    http(
-      "caddy-handle",
-      `Add Caddy handle ${fqdn} -> ${alloc.ip}:${port}`,
-      "opnsense",
-      "POST",
-      "/caddy/reverse_proxy/add_handle",
-      {
-        handle: {
-          reverse: reverse.uuid,
-          subdomain: "$ref:caddy-subdomain.uuid",
-          HandleType: "handle",
-          HandlePath: "",
-          HandleDirective: "reverse_proxy",
-          ToDomain: alloc.ip,
-          ToPort: String(port),
-          Description: `overwatch: ${input.app}`,
-        },
+    http("caddy-handle", `Send ${fqdn} to ${alloc.ip}:${port}`, "opnsense", "POST", "/caddy/reverse_proxy/add_handle", {
+      handle: {
+        reverse: reverse.uuid,
+        subdomain: "$ref:caddy-subdomain.uuid",
+        HandleType: "handle",
+        HandlePath: "",
+        HandleDirective: "reverse_proxy",
+        ToDomain: alloc.ip,
+        ToPort: String(port),
+        Description: `overwatch: ${input.app}`,
       },
-    );
-    http("caddy-apply", "Apply Caddy configuration", "opnsense", "POST", "/caddy/service/reconfigure", {});
+    });
+    http("caddy-apply", "Apply the Caddy change", "opnsense", "POST", "/caddy/service/reconfigure", {});
   }
 
   if (!site.vzdumpJob) {
@@ -354,6 +319,10 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     );
   } else {
     const job = (await pve.get(`/cluster/backup/${encodeURIComponent(site.vzdumpJob)}`, BackupJob)).data;
+    if (job.enabled === 0)
+      warnings.push(
+        `Backup job ${site.vzdumpJob} is switched off: the new container is NOT backed up until you switch it on under Backups.`,
+      );
     const members = (job.vmid ?? "")
       .split(",")
       .map((s) => s.trim())
@@ -363,11 +332,12 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     else {
       http(
         "vzdump",
-        `Add CTID ${alloc.ctid} to vzdump job ${site.vzdumpJob}`,
+        `Add container ${alloc.ctid} to backup job ${site.vzdumpJob}`,
         "proxmox",
         "PUT",
         `/cluster/backup/${encodeURIComponent(site.vzdumpJob)}`,
         { vmid: [...new Set([...members, String(alloc.ctid)])].join(",") },
+        { field: "vmid", values: [String(alloc.ctid)] },
       );
     }
   }
@@ -381,7 +351,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
   }
 
   return {
-    title: `Launch ${meta?.name ?? input.app} as ${input.hostname} (CTID ${alloc.ctid}, ${alloc.ip})`,
+    title: `Launch ${meta?.name ?? input.app} as ${input.hostname} on ${lane.node} (CTID ${alloc.ctid}, ${alloc.ip})`,
     confirm: input.hostname,
     steps,
     reclaim,
@@ -391,12 +361,18 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
 
 export const launchCommunityScript = defineAction({
   id: "community-scripts.launch",
-  name: "Launch a community-scripts app",
+  name: "New container",
   description:
-    "Create an LXC from a community-scripts app: Kea reservation, install via the PVE daemon, Unbound + Caddy publishing, vzdump membership.",
+    "Create an LXC from a community-scripts app on the node you pick: address reservation, install, hostname and access rules, backup job.",
   integration: "proxmox",
   input: Input,
-  unavailable: (ctx) =>
-    notConfigured(ctx, "proxmox", "opnsense") ?? ((m) => ("error" in m ? m.error : null))(executorMirror(ctx.db)),
+  unavailable(ctx) {
+    const missing = notConfigured(ctx, "proxmox", "opnsense");
+    if (missing) return missing;
+    const errors = ctx.env.site.lanes
+      .map((l) => nodeMirror(ctx.db, l.node))
+      .map((m) => ("error" in m ? m.error : null));
+    return errors.includes(null) ? null : errors.join(" ");
+  },
   plan,
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OpnsenseSnapshot } from "@overwatch/protocol";
 import { createHttpClient, type HttpClient } from "../../http.ts";
 import { defineIntegration } from "../define.ts";
 
@@ -47,12 +48,37 @@ const InterfaceStats = z.object({
     z.string(),
     z.looseObject({
       name: z.string().optional(),
-      device: z.string().optional(),
+      network: z.string().optional(),
+      address: z.string().optional(),
       "received-bytes": z.number().optional(),
       "sent-bytes": z.number().optional(),
     }),
   ),
 });
+/**
+ * The firewall lists every device once with its totals (network `<Link#n>`) and once more per address, under keys such as
+ * `[LAN] (vtnet1) / 10.100.40.1`.
+ */
+export function interfacesOf({ statistics }: z.infer<typeof InterfaceStats>) {
+  const rows = Object.entries(statistics);
+  return rows.flatMap(([key, s]) => {
+    if (!s.name || !s.network?.startsWith("<Link")) return [];
+    const addresses = rows.flatMap(([, a]) => {
+      const bits = a.network?.split("/")[1];
+      // Link-local addresses exist on every interface and say nothing about it.
+      return a.name === s.name && a.address && bits && !a.address.startsWith("fe80:") ? [`${a.address}/${bits}`] : [];
+    });
+    return [
+      {
+        name: /^\[(.+?)\]/.exec(key)?.[1] ?? s.name,
+        device: s.name,
+        addresses,
+        rxBytes: s["received-bytes"] ?? 0,
+        txBytes: s["sent-bytes"] ?? 0,
+      },
+    ];
+  });
+}
 const Leases = z.object({ rows: z.array(z.looseObject({ address: z.string().optional() })) });
 const Services = z.object({
   rows: z.array(z.looseObject({ name: z.string(), description: z.string().optional(), running: Truthy.optional() })),
@@ -89,6 +115,67 @@ export const toOverride = (r: RowT) => ({
   ip: field(r, "server") ?? "",
   description: field(r, "description"),
 });
+
+type Site = NonNullable<z.infer<typeof OpnsenseSnapshot>["caddy"]["sites"]>[number];
+const on = (r: RowT) => field(r, "enabled") !== "0"; // absent = enabled
+
+/**
+ * What each enabled Caddy site serves and what keeps strangers out, following os-caddy's Caddyfile template: every
+ * domain and subdomain is its own site block, so a subdomain does not inherit the access list of its parent.
+ */
+export function caddySites(input: {
+  domains: RowT[];
+  subdomains: RowT[];
+  handles: RowT[];
+  accessLists: RowT[];
+}): Site[] {
+  const gateOf = (r: RowT): string | null => {
+    const id = field(r, "accesslist");
+    const acl = id ? input.accessLists.find((a) => a.uuid === id) : undefined;
+    // An inverted list blocks the listed addresses and lets everyone else in, so it does not gate the site.
+    if (id && !(acl && field(acl, "accesslistInvert") === "1"))
+      return (acl && field(acl, "accesslistName")) ?? field(r, "%accesslist") ?? "access list";
+    const login =
+      field(r, "basicauth") !== null ||
+      field(r, "ForwardAuth") === "1" ||
+      (field(r, "ClientAuthMode") ?? "").startsWith("require");
+    return login ? "login" : null;
+  };
+  const live = new Set(input.domains.filter(on).map((d) => d.uuid));
+  const site = (r: RowT, handles: RowT[]): Site => {
+    const gates = handles.map(gateOf);
+    return {
+      fqdn: field(r, "FromDomain") ?? r.uuid,
+      upstreams: handles.flatMap((h) =>
+        (field(h, "ToDomain") ?? "")
+          .split(",")
+          .filter(Boolean)
+          .map((host) => ({ host, port: field(h, "ToPort") })),
+      ),
+      // One open path is enough to make the site open.
+      gate: gateOf(r) ?? (gates.length > 0 && !gates.includes(null) ? (gates[0] ?? null) : null),
+    };
+  };
+  const handles = input.handles.filter(on);
+  return [
+    ...input.subdomains
+      .filter((s) => on(s) && live.has(field(s, "reverse") ?? ""))
+      .map((s) =>
+        site(
+          s,
+          handles.filter((h) => field(h, "subdomain") === s.uuid),
+        ),
+      ),
+    ...input.domains.filter(on).map((d) =>
+      site(
+        d,
+        handles.filter((h) => field(h, "reverse") === d.uuid && field(h, "subdomain") === null),
+      ),
+    ),
+  ].filter((s) => s.upstreams.length > 0);
+}
+
+const Arp = z.array(z.looseObject({ ip: z.string(), mac: z.string(), manufacturer: z.string().optional() }));
 
 export const OPNSENSE = {
   keaReservations: "/kea/dhcpv4/search_reservation",
@@ -127,24 +214,31 @@ export const opnsense = defineIntegration({
   http: (client: HttpClient) => client,
   async poll(client) {
     const optional = <T>(p: Promise<T>, fallback: T) => p.catch(() => fallback);
-    const [fw, info, gws, ifs, leases, resv, overrides, services, domains, subs, handles, acls] = await Promise.all([
-      // Optional: the Firmware privilege also allows upgrades, so a least-privilege hub user may lack it.
-      optional(client.get("/core/firmware/status", FirmwareStatus), { status: "unavailable" }),
-      client.get("/diagnostics/system/system_information", SystemInfo),
-      client.get("/routes/gateway/status", Gateways),
-      client.get("/diagnostics/interface/get_interface_statistics", InterfaceStats),
-      client.get("/kea/leases4/search", Leases),
-      client.get(OPNSENSE.keaReservations, Rows),
-      client.get(OPNSENSE.unboundOverrides, Rows),
-      optional(client.get("/core/service/search", Services), { rows: [] }),
-      optional(client.get(OPNSENSE.caddyDomains, Rows), { rows: [] }),
-      optional(client.get(OPNSENSE.caddySubdomains, Rows), { rows: [] }),
-      optional(client.get(OPNSENSE.caddyHandles, Rows), { rows: [] }),
-      optional(client.get(OPNSENSE.caddyAccessLists, Rows), { rows: [] }),
-    ]);
+    const orNull = <T>(p: Promise<T>) => p.catch(() => null);
+    const [fw, info, gws, ifs, leases, resv, overrides, services, domains, subs, handles, acls, arp] =
+      await Promise.all([
+        // Optional: the Firmware privilege also allows upgrades, so a least-privilege hub user may lack it.
+        optional(client.get("/core/firmware/status", FirmwareStatus), { status: "unavailable" }),
+        client.get("/diagnostics/system/system_information", SystemInfo),
+        client.get("/routes/gateway/status", Gateways),
+        client.get("/diagnostics/interface/get_interface_statistics", InterfaceStats),
+        client.get("/kea/leases4/search", Leases),
+        client.get(OPNSENSE.keaReservations, Rows),
+        client.get(OPNSENSE.unboundOverrides, Rows),
+        optional(client.get("/core/service/search", Services), { rows: [] }),
+        orNull(client.get(OPNSENSE.caddyDomains, Rows)),
+        orNull(client.get(OPNSENSE.caddySubdomains, Rows)),
+        orNull(client.get(OPNSENSE.caddyHandles, Rows)),
+        orNull(client.get(OPNSENSE.caddyAccessLists, Rows)),
+        orNull(client.get("/diagnostics/interface/get_arp", Arp)),
+      ]);
     const updates = (fw.new_packages?.length ?? 0) + (fw.upgrade_packages?.length ?? 0);
-    const caddy = (rows: RowT[], name: string[], detail: string[]) =>
-      rows.map((r) => ({ uuid: r.uuid, name: field(r, ...name) ?? r.uuid, detail: field(r, ...detail) ?? "" }));
+    const caddy = (r: { rows: RowT[] } | null, name: string[], detail: string[]) =>
+      (r?.rows ?? []).map((r) => ({
+        uuid: r.uuid,
+        name: field(r, ...name) ?? r.uuid,
+        detail: field(r, ...detail) ?? "",
+      }));
     return {
       system: { name: info.name ?? null, version: info.versions?.[0] ?? null },
       firmware: {
@@ -160,11 +254,7 @@ export const opnsense = defineIntegration({
         delayMs: num(g.delay ?? null),
         lossPercent: num(g.loss ?? null),
       })),
-      interfaces: Object.values(ifs.statistics).flatMap((s) =>
-        s.name && s["received-bytes"] !== undefined
-          ? [{ name: s.name, device: s.device ?? s.name, rxBytes: s["received-bytes"], txBytes: s["sent-bytes"] ?? 0 }]
-          : [],
-      ),
+      interfaces: interfacesOf(ifs),
       keaLeases: leases.rows.map((l) => ({
         ip: field(l, "address") ?? "",
         mac: (field(l, "hwaddr", "hw_address") ?? "").toLowerCase(),
@@ -174,11 +264,22 @@ export const opnsense = defineIntegration({
       keaReservations: resv.rows.map(toReservation).map(({ subnet: _s, ...r }) => r),
       unboundOverrides: overrides.rows.map(toOverride),
       caddy: {
-        domains: caddy(domains.rows, ["FromDomain"], ["FromPort", "description"]),
-        subdomains: caddy(subs.rows, ["FromDomain"], ["reverse", "accesslist"]),
-        handles: caddy(handles.rows, ["ToDomain"], ["ToPort", "HandleType"]),
-        accessLists: caddy(acls.rows, ["accesslistName", "accesslist", "name"], ["clientIps"]),
+        domains: caddy(domains, ["FromDomain"], ["FromPort", "description"]),
+        subdomains: caddy(subs, ["FromDomain"], ["reverse", "accesslist"]),
+        handles: caddy(handles, ["ToDomain"], ["ToPort", "HandleType"]),
+        accessLists: caddy(acls, ["accesslistName", "accesslist", "name"], ["clientIps"]),
+        // All four or nothing: a part that failed would read as "no sites" or "no access list".
+        sites:
+          domains && subs && handles && acls
+            ? caddySites({
+                domains: domains.rows,
+                subdomains: subs.rows,
+                handles: handles.rows,
+                accessLists: acls.rows,
+              })
+            : undefined,
       },
+      arp: arp?.map((a) => ({ ip: a.ip, mac: a.mac.toLowerCase(), vendor: a.manufacturer || null })),
       services: services.rows.map((s) => ({
         name: s.name,
         description: s.description ?? null,
@@ -201,8 +302,8 @@ export const opnsense = defineIntegration({
       for (const i of d.interfaces) {
         const p = prev.interfaces.find((x) => x.device === i.device);
         if (p && i.rxBytes >= p.rxBytes && i.txBytes >= p.txBytes) {
-          out.push({ series: "iface.rx", scope: i.name, ts, value: (i.rxBytes - p.rxBytes) / secs });
-          out.push({ series: "iface.tx", scope: i.name, ts, value: (i.txBytes - p.txBytes) / secs });
+          out.push({ series: "iface.rx", scope: i.device, ts, value: (i.rxBytes - p.rxBytes) / secs });
+          out.push({ series: "iface.tx", scope: i.device, ts, value: (i.txBytes - p.txBytes) / secs });
         }
       }
     }

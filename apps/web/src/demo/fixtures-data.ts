@@ -48,6 +48,8 @@ const SCOPES: Record<string, string[]> = {
   "host.gpu": ["borealis"],
   "host.gpu.mem": ["borealis"],
   "host.gpu.temp": ["borealis"],
+  "proxmox.guest.cpu": ["100", "101", "102", "103", "104", "105", "106", "107"],
+  "proxmox.guest.mem": ["100", "101", "102", "103", "104", "105", "106", "107"],
   "containers.running": ["borealis"],
   "projects.dirty": workstations,
   "projects.total": workstations,
@@ -96,6 +98,10 @@ function curve(series: string, scope: string): Curve {
       return { base: 60, amp: 12, noise: 3, min: 0, max: 100 };
     case "host.gpu.temp":
       return { base: 62, amp: 7, noise: 2 };
+    case "proxmox.guest.cpu":
+      return { base: 4 + (hash(scope) % 12), amp: 3, noise: 2, min: 0, max: 100 };
+    case "proxmox.guest.mem":
+      return { base: GIB, amp: 0.1 * GIB, noise: 0.04 * GIB, min: 0 };
     case "gateway.delay":
       return { base: scope === "WAN_DHCP" ? 9 : 32, amp: 3, noise: 2.5, min: 1 };
     case "gateway.loss":

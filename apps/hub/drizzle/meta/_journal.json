@@ -71,6 +71,13 @@
       "when": 1797553226164,
       "tag": "0009_llm_traces",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1797895178582,
+      "tag": "0010_homelab_management",
+      "breakpoints": true
     }
   ]
 }

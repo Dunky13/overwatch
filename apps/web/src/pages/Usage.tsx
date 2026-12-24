@@ -39,11 +39,13 @@ function UsageKpi({
   label,
   k,
   fmt,
+  note,
 }: {
   icon: "bolt" | "gauge" | "thread";
   label: string;
   k: Usage["kpis"]["tokens"];
   fmt: (n: number) => string;
+  note?: string | undefined;
 }) {
   return (
     <Kpi
@@ -53,6 +55,7 @@ function UsageKpi({
       caption={
         <>
           <Delta pct={k.deltaPct} /> <span className="muted">vs previous period</span>
+          {note ? <span className="tone-text-warn block">{note}</span> : null}
         </>
       }
     />
@@ -112,7 +115,7 @@ export function UsagePage() {
   const fmt = metric === "cost" ? usd : tokens;
   return (
     <>
-      <PageHeader title="Usage" />
+      <PageHeader title="AI cost and usage" />
       <div className="usage-controls">
         <div className="tabs" role="group" aria-label="Range">
           {RANGES.map((r) => (
@@ -158,7 +161,17 @@ export function UsagePage() {
               </p>
               <KpiRow label="Usage summary">
                 <UsageKpi icon="bolt" label="Tokens" k={u.kpis.tokens} fmt={tokens} />
-                <UsageKpi icon="gauge" label="Est. cost" k={u.kpis.cost} fmt={usd} />
+                <UsageKpi
+                  icon="gauge"
+                  label="Cost at API list prices"
+                  k={u.kpis.cost}
+                  fmt={(n) => (u.unknownModels.length ? `at least ${usd(n)}` : usd(n))}
+                  note={
+                    u.unknownModels.length
+                      ? `without ${u.unknownModels.map((m) => m.model).join(", ")}: no price known`
+                      : undefined
+                  }
+                />
                 <UsageKpi icon="thread" label="Sessions" k={u.kpis.sessions} fmt={(n) => String(Math.round(n))} />
               </KpiRow>
               <section className="hero" aria-labelledby="us-t">
@@ -212,7 +225,9 @@ export function UsagePage() {
                         </li>
                       ))}
                     </ul>
-                    <p className="muted small">The hatched bar is today, still in progress.</p>
+                    {u.days.some((d) => d.partial && d.total > 0) ? (
+                      <p className="muted small">The hatched bar is today, still in progress.</p>
+                    ) : null}
                   </>
                 )}
               </section>
@@ -237,7 +252,10 @@ export function UsagePage() {
                   Cost excludes them; tokens include them. Prices last verified {u.pricing.verifiedAt}.
                 </p>
               ) : (
-                <p className="muted small">Cost is an estimate from list prices, verified {u.pricing.verifiedAt}.</p>
+                <p className="muted small">
+                  What this would cost at the API's list prices ({u.pricing.verifiedAt}). A subscription costs its fixed
+                  price.
+                </p>
               )}
               <details className="drill">
                 <summary>Data table</summary>

@@ -1,6 +1,6 @@
-import { Kpi, KpiRow } from "../kpi.tsx";
 import { useMemo, useState } from "react";
 import { UNIT_FORMAT, seriesLabel, MetricChart } from "../metricChart.tsx";
+import { useProxmoxData } from "../integrations.ts";
 import { useHosts, useMetric, useMetricCatalog } from "../queries.ts";
 import { seriesUnit, toPoints } from "../series.ts";
 import { Async, Empty, PageHeader, Section } from "../ui.tsx";
@@ -15,7 +15,10 @@ export function MetricsPage() {
   const rangeMs = RANGES.find((r) => r.id === range)?.ms ?? 0;
   const scopes = cat.data?.series.find((s) => s.series === series)?.scopes ?? [];
   const effectiveScope = scopes.includes(scope) ? scope : (scopes[0] ?? "");
+  const pve = useProxmoxData();
   const hostName = (s: string) => {
+    const guest = series.startsWith("proxmox.guest.") ? pve.data?.guests.find((g) => String(g.vmid) === s) : undefined;
+    if (guest) return guest.name;
     const [h = "", ...rest] = s.split(":");
     const name = hosts.data?.hosts.find((x) => x.id === h)?.name;
     return name ? [name, ...rest].join(": ") : s;
@@ -26,37 +29,26 @@ export function MetricsPage() {
   const fmt = UNIT_FORMAT[seriesUnit(series)];
   return (
     <>
-      <PageHeader title="Metrics" lede="Pick a series, a scope and a range." />
+      <PageHeader title="Charts" />
       <Async q={cat} label="Loading series">
         {(c) =>
           c.series.length === 0 ? (
             <Empty title="No metrics yet">Samples appear after the first daemon report or integration poll.</Empty>
           ) : (
             <>
-              <KpiRow label="Series summary">
-                <Kpi
-                  icon="pulse"
-                  label="Series"
-                  value={c.series.length}
-                  caption={`${c.series.reduce((a, s) => a + s.scopes.length, 0)} scopes`}
-                />
-                <Kpi icon="list" label="Samples" value={pts.length} caption="in range" />
-                <Kpi icon="gauge" label="Latest" value={pts.length ? fmt(pts[pts.length - 1]?.v ?? 0) : "—"} />
-                <Kpi icon="bolt" label="Peak" value={pts.length ? fmt(Math.max(...pts.map((p) => p.v))) : "—"} />
-              </KpiRow>
               <div className="filters">
                 <label className="field">
-                  <span>Series</span>
+                  <span>Show</span>
                   <select value={series} onChange={(e) => setSeries(e.target.value)}>
                     {c.series.map((s) => (
                       <option key={s.series} value={s.series}>
-                        {seriesLabel(s.series)} ({s.series})
+                        {seriesLabel(s.series)}
                       </option>
                     ))}
                   </select>
                 </label>
                 <label className="field">
-                  <span>Scope</span>
+                  <span>Of</span>
                   <select
                     value={effectiveScope}
                     onChange={(e) => setScope(e.target.value)}
@@ -77,7 +69,17 @@ export function MetricsPage() {
                   ))}
                 </div>
               </div>
-              <Section title={seriesLabel(series)}>
+              <Section
+                title={seriesLabel(series)}
+                aside={
+                  pts.length ? (
+                    <span className="muted small">
+                      Now <b className="mono">{fmt(pts[pts.length - 1]?.v ?? 0)}</b>, highest{" "}
+                      <b className="mono">{fmt(Math.max(...pts.map((p) => p.v)))}</b>
+                    </span>
+                  ) : null
+                }
+              >
                 <MetricChart
                   series={series}
                   host={effectiveScope || undefined}

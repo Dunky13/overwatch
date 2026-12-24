@@ -1,6 +1,5 @@
 import { identity, hash } from "./identity.tsx";
 import { jobKind, layoutRibbons, ribbons } from "./queueModel.ts";
-import { bucketByHost } from "./series.ts";
 import { bucketCounts, projectName, triad } from "./threadStats.ts";
 import { groupColors } from "./pages/Usage.tsx";
 import { lowSpace } from "./pages/Storage.tsx";
@@ -66,24 +65,6 @@ describe("thread and usage stats", () => {
     expect(rows[0]?.share).toBeCloseTo(2 / 3);
     expect(projectName("/a/b/overwatch")).toBe("overwatch");
     expect(projectName(null)).toBe("no project");
-  });
-  it("keeps gaps visible in per-host buckets", () => {
-    const b = bucketByHost(
-      [
-        {
-          name: "h",
-          points: [
-            { t: now - 60_000, v: 10 },
-            { t: now - 30_000, v: 20 },
-          ],
-        },
-      ],
-      now,
-      300_000,
-      2,
-    );
-    expect(b.at(-1)?.values[0]?.v).toBe(15);
-    expect(b[0]?.values[0]?.v).toBeNull();
   });
   it("colours usage groups by entity, folding past eight", () => {
     const groups = Array.from({ length: 10 }, (_, i) => ({ key: `k${i}`, label: `m${i}` }));

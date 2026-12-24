@@ -203,6 +203,8 @@ describe("executor job lifecycle", () => {
     expect(r.status).toBe("failed");
     const install = r.steps.find((s) => s.stepId === "install");
     expect(install?.response).toMatchObject({ status: "timeout", cancelled: true });
+    // One 30 min tick: a job nobody fetched is given up on after 15 min, not after the time a running one may take.
+    expect(t).toBe(Date.parse("2026-12-14T10:30:00Z"));
     expect(db.select().from(executorJobs).get()?.status).toBe("cancelled");
     const next = await app.inject({ method: "GET", url: "/api/daemon/v1/jobs/next", headers: bearer(pveHost.token) });
     expect(next.statusCode).toBe(204);
@@ -237,6 +239,26 @@ describe("executor job lifecycle", () => {
       payload: { jobId: j.id, status: "running", exitCode: null, logTail: "", finishedAt: null },
     });
     expect(res.statusCode).toBe(409);
+  });
+
+  it("a cancelled update still reports how it ended, because the daemon does not stop it", async () => {
+    const { app, db } = await makeApp();
+    const host = enrolHost(db, { name: "pve", roles: ["pve"], executor: true }, new Date());
+    const j = specJob(host.hostId, new Date());
+    db.insert(executorJobs)
+      .values({ ...j.row, kind: "guest.update", status: "cancelled", assignedAt: new Date() })
+      .run();
+    const report = async (status: string) =>
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/daemon/v1/jobs/${j.id}/result`,
+          headers: { ...jsonH, ...bearer(host.token) },
+          payload: { jobId: j.id, status, exitCode: null, logTail: "pct rollback", finishedAt: null },
+        })
+      ).statusCode;
+    expect([await report("running"), await report("failed"), await report("succeeded")]).toEqual([409, 200, 409]);
+    expect(db.select().from(executorJobs).get()).toMatchObject({ status: "failed", logTail: "pct rollback" });
   });
 
   it("boot sweep fails plans that were executing and cancels their pending jobs", async () => {
@@ -407,7 +429,7 @@ describe("script mirror authority", () => {
     const { plan, db, app } = await setup();
     const missing = await plan("community-scripts.launch", { ...launch, app: "not-mirrored" });
     expect(missing.statusCode).toBe(404);
-    expect(missing.json().message).toMatch(/not in the PVE host's script mirror/);
+    expect(missing.json().message).toMatch(/not in the script mirror on pve/);
     const cat = (await app.inject({ method: "GET", url: "/api/catalog/community-scripts" })).json();
     expect(cat.apps.map((a: { slug: string }) => a.slug)).toEqual(["actualbudget", "docker", "other-app"]);
     expect(cat.apps[0]).toMatchObject({ name: "Actual Budget", port: 5006 }); // remote catalog adds metadata
@@ -529,12 +551,15 @@ describe("boot-time config checks", () => {
     OWNER_EMAIL: "a@b.c",
     BETTER_AUTH_SECRET: "x".repeat(32),
   };
-  it("rejects a non-https PUBLIC_URL in production and a SITE_KEA_SUBNET off the 6NN convention", () => {
+  it("rejects a non-https PUBLIC_URL in production and broken SITE_LANES", () => {
     expect(() => parseEnv({ ...prod, PUBLIC_URL: "http://hub.example.com" })).toThrow(/https/);
     expect(parseEnv({ ...prod, PUBLIC_URL: "https://hub.example.com" }).publicUrl).toBe("https://hub.example.com");
-    expect(() => parseEnv({ ...baseEnv, SITE_KEA_SUBNET: "10.100.7.0/24" })).toThrow(/SITE_KEA_SUBNET/);
-    expect(() => parseEnv({ ...baseEnv, SITE_KEA_SUBNET: "10.100.80.0/16" })).toThrow(/SITE_KEA_SUBNET/);
-    expect(parseEnv({ ...baseEnv, SITE_KEA_SUBNET: "10.100.80.0/24" }).site.keaSubnet).toBe("10.100.80.0/24");
+    const lane = { node: "pve", vlan: 6, bridge: "vmbr2" };
+    const lanes = (v: unknown) => parseEnv({ ...baseEnv, SITE_LANES: JSON.stringify(v) }).site.lanes;
+    expect(lanes([lane])).toEqual([lane]);
+    for (const bad of [[], [{ ...lane, vlan: 10 }], [{ ...lane, bridge: "vmbr2;id" }], [lane, { ...lane, node: "b" }]])
+      expect(() => lanes(bad)).toThrow(/SITE_LANES/);
+    expect(() => parseEnv({ ...baseEnv, SITE_LANES: "{" })).toThrow(/SITE_LANES/);
   });
   it("reports which auth variables are missing", () => {
     expect(() => parseEnv({ DATABASE_PATH: "/d", PUBLIC_URL: "http://x" })).toThrow(/OIDC_ISSUER.*OWNER_EMAIL/s);
@@ -887,6 +912,23 @@ describe("OPNsense with a least-privilege API user", () => {
     expect(detail.status.status, JSON.stringify(detail.status)).toBe("ok");
     expect(detail.snapshot.data.firmware.status).toBe("unavailable");
     expect(seen.filter((p) => /[A-Z]/.test(p))).toEqual([]);
+    expect(detail.snapshot.data.caddy.sites).toEqual([]);
+  });
+
+  it("does not report a Caddy it may not read as one without sites", async () => {
+    const f = fakeFetch((c) => {
+      const path = new URL(c.url).pathname;
+      if (path === "/api/caddy/reverse_proxy/search_access_list") return { status: 403, body: {} };
+      if (path === "/api/routes/gateway/status") return { body: { items: [] } };
+      if (path === "/api/diagnostics/interface/get_interface_statistics") return { body: { statistics: {} } };
+      if (path === "/api/diagnostics/system/system_information") return { body: { name: "opnsense" } };
+      return { body: { rows: [] } };
+    });
+    const { app, runtimes } = await makeApp({ env: fullEnv, fetch: f.fn });
+    await runtimes.find((r) => r.id === "opnsense")?.poll();
+    const detail = (await app.inject({ method: "GET", url: "/api/integrations/opnsense" })).json();
+    expect(detail.status.status).toBe("ok");
+    expect(detail.snapshot.data.caddy).toEqual({ domains: [], subdomains: [], handles: [], accessLists: [] });
   });
 });
 

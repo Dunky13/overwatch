@@ -194,6 +194,8 @@ describe("recent activity", () => {
       tailscale: null,
       containers: null,
       executorCatalog: null,
+      guestUpdates: null,
+      security: null,
       llmThreads: {
         ok: true as const,
         t3codeRunning: false,

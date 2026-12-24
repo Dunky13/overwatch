@@ -17,10 +17,12 @@ const host: HostSummary = {
   memUsedBytes: null,
   memTotalBytes: null,
   diskMaxPercent: 50,
+  diskMaxMount: "/",
   gpuPercent: null,
   gpuMemPercent: null,
   peaks: { cpu: null, mem: null, gpu: null },
   piThrottled: null,
+  asleep: false,
   daemonVersion: "0.1.0",
   latestDaemonVersion: "0.1.0",
   outdated: false,
@@ -82,14 +84,14 @@ describe("storage page", () => {
     );
     expect(await screen.findByText("mbp /")).toBeInTheDocument();
     expect(screen.queryByText("mbp /Volumes/Rex")).not.toBeInTheDocument();
-    expect(screen.getByText("disks at 85% or more").previousElementSibling).toHaveTextContent("0");
+    expect(screen.getByRole("button", { name: /Low space 0/ })).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: /Ignored/ }));
     await user.click(screen.getByRole("button", { name: "Restore mbp /Volumes/Rex" }));
     expect(posts).toEqual([{ key: "host:h1:/Volumes/Rex", ignored: false }]);
 
     await user.click(screen.getByRole("button", { name: /^All/ }));
-    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Ignore a disk" }));
     await user.click(screen.getByRole("button", { name: "Ignore mbp /" }));
     expect(posts).toContainEqual({ key: "host:h1:/", ignored: true });
   });

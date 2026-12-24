@@ -115,6 +115,16 @@ Behaviour:
   merge into a `subagents {count, spans}` row on its nearest owner thread up the parent chain. An open turn runs to
   now only while its thread was updated in the last 2 hours, otherwise it ends at that update as `stopped`. Unreadable
   turn rows are counted in `skippedTurns`. Shown as the Dev page's agent timeline.
+- **security** (owner request 2026-12-23; hourly, from 0.1.6): the repeatable part of the manual homelab audits, as a closed list
+  of read-only checks (`daemon/src/collectors/security.rs`). Each result is `ok`, `bad` with what was found, or `unknown`
+  with why; a check that does not apply is left out. Only file names, settings and dates leave the host, never a key,
+  token or file content. In the owner's home: SSH keys without a passphrase, a stored Kubernetes login, plain S3 or AWS keys,
+  rights of the GitHub CLI token (`gh auth status`, which asks GitHub), agents that skip the permission question,
+  credential folders no deny rule covers. On Linux: SSH password and root login (first value wins, `Include` followed, `Match` blocks not; root counts only while passwords work),
+  no package change for 45 days, a newer installed kernel, login-free services on every address, a k3s kubeconfig everyone can read.
+  The hub adds what it means and how to fix it (`apps/hub/src/hostSecurity.ts`) and shows it with the other notices, so
+  "This is intended" works per machine; machines and checks without an answer are listed as not checked. Not covered:
+  release pipelines, forge and firewall settings, cluster rights, containers' own services.
 - **agentConfig** (owner decision 2026-12-18, "content fingerprint"): `path`, `sha256`, `size` and `modifiedAt`
   of the files in `[agent_config] paths`, sorted by path with a `~/` prefix; **no file content ever leaves the
   host**. An entry is a file, a directory (recursive, depth 4; dot-files and dot-directories are skipped) or a
@@ -156,10 +166,28 @@ Behaviour:
   (`herdr agent list`, socket API only works while its TUI runs: not running = `running: false`).
 - **tailscale**: `tailscale status --json`.
 - **containers**: `docker ps --format '{{json .}}'` (or podman).
-- **executor** (only if enabled): every 10 s, `GET /api/daemon/v1/jobs/next`; run the job with
-  `CHOICE=1 var_ctid var_hostname var_mac` as env, `bash {scripts_dir}/ct/{app}.sh`, after
-  canonicalising the path and checking it stays inside `scripts_dir`. Stream `ExecutorJobResult`
-  updates to `POST /api/daemon/v1/jobs/{id}/result` (log tail capped at 64 KiB). One job at a time.
+- **guestUpdates** (executor hosts, hourly, in the background): for each running LXC, the packages waiting
+  according to the container's own package lists (`apt list --upgradable`, `apk version`), how many are security updates,
+  the age of those lists, whether a restart is needed, and the community-scripts app with its installed version.
+  Read-only: it never refreshes the lists, so an old list can hide updates, and the web says so after 14 days.
+- **executor** (only if enabled): every 10 s, `GET /api/daemon/v1/jobs/next`; one job at a time. `ExecutorJobResult`
+  updates go to `POST /api/daemon/v1/jobs/{id}/result` (log tail capped at 64 KiB). The job kinds are a closed set and the
+  daemon validates every field again:
+  - `community-script.install`: `CHOICE=1 var_ctid var_hostname var_mac var_brg var_vlan` as env, `bash
+    {scripts_dir}/ct/{app}.sh`, after canonicalising the path and checking it stays inside `scripts_dir`.
+  - `guest.update` `{vmid, scope: os|app}`: snapshot `overwatch-preupdate-<unix time>` (older ones are deleted
+    once the update succeeded; no snapshot, no update), then the distribution's upgrade or the mirror's `update-apps.sh` (which fetches the app's script from GitHub `main`). Neither a cancel
+    nor the deadline interrupts it; a single step is killed after 2 h.
+- **osUpdates** (machines with the `pi` role, every 6 h, in the background): refreshes the package lists and counts what
+  waits (`pending`, `security`) and names what the update removes (`removes`). `refreshError` says why the lists could not be refreshed.
+- **host.update** `{}` job (same machines, daemon 0.1.7+, no executor flag): polled every 60 s from the executor route. Fixed
+  script in a transient systemd unit, so it survives a daemon restart: finish an interrupted `dpkg`, refresh, hold the
+  kernel packages when the Pi boots from the network and refuse if one would still change, `dist-upgrade`. The unit holds a shutdown
+  inhibitor. One Pi at a time across the cluster; a job for a Pi that is off waits until it is on, without a time limit. A
+  Pi that asks for work while its update is open was restarted: that update counts as failed. The hub never cancels one that has
+  started, not even when it restarts: until the Pi reports back or stays silent for 2 h 15 min, no other Pi starts.
+- **wake** `{mac, broadcast}` job: any daemon sends one Wake-on-LAN packet; no executor needed. It rides on the report
+  response like `skill-settings`.
 - CLI: `overwatchd run`, `overwatchd once --print` (one full report as JSON on stdout; used by
   the contract test), `overwatchd install` (writes launchd plist / systemd unit), `overwatchd version`.
 - Release builds: `opt-level="z"`, `lto`, `strip`, `panic="abort"`, `codegen-units=1`.
@@ -191,7 +219,8 @@ optional per module.
 | `DAEMON_RELEASE_REPO`, `DAEMON_RELEASE_FORGE`, `DAEMON_RELEASES_DIR` | daemon release mirror (section 5) |
 | `CLUSTER_GITOPS_REPO`, `CLUSTER_GITOPS_TOKEN`, `CLUSTER_GITOPS_FORGE`, `CLUSTER_GITOPS_PLANS_PATH` | cluster upgrades as PRs to the GitOps repo (bot user with write on that repo only; `main` protected) |
 | `OVERWATCH_MDNS`, `TRUST_PROXY`, `RELEASE_PUBKEY_FILE` | onboarding (section 6) |
-| `SITE_*` | Proxmox-lane constants: `SITE_DOMAIN=example.net`, `SITE_ACCESS_LIST="LAN and VPN"`, `SITE_CADDY_SECTION=Homelab`, `SITE_KEA_SUBNET=10.100.80.0/24`, `SITE_VZDUMP_JOB` |
+| `SITE_*` | Proxmox-lane constants: `SITE_DOMAIN=example.net`, `SITE_ACCESS_LIST="LAN and VPN"`, `SITE_CADDY_SECTION=Homelab`, `SITE_VZDUMP_JOB`, and `SITE_LANES`: JSON array of `{node, vlan, bridge}`, the nodes new containers can go to (default `proxmox` a VLAN on `vmbr2`, `pve2` a VLAN on `vmbr0`) |
+| `GITHUB_API_URL` | where the latest release of an installed app is looked up (default `https://api.github.com`, no token) |
 
 TLS: never disable verification. Self-signed endpoints use a pinned CA file (`*_CA_FILE`).
 
@@ -239,22 +268,34 @@ not-configured`), last poll, last error. Adding an integration = one folder + on
 
 ### Write actions (plan → confirm → execute; dry-run default)
 
-1. **Launch community-scripts app** (Proxmox lane, design doc in ADR 0001 #11).
-   Input: app slug (catalog from `{scripts mirror}` listing reported by the PVE daemon, falling
-   back to the community-scripts JSON catalog), hostname, exposure (`gated` default, `open`,
-   `none`), upstream port. Plan: N = lowest free 604–699 not used by any CT/VM including stopped
-   ones; IP `10.100.80.N`; MAC `02:ab:cd:00:06:NN`; Kea reservation (check-then-create, reclaim
+1. **New container** (`community-scripts.launch`, design doc in ADR 0001 #11).
+   Input: node (one of `SITE_LANES`), app slug (catalog from the `{scripts mirror}` listing reported by that node's daemon;
+   the community-scripts JSON catalog only adds names and ports), hostname, exposure (`gated` default, `open`,
+   `none`), upstream port. Plan, for a lane on VLAN `L` (1 to 9): NN = lowest free 04 to 99 not used by any CT/VM including
+   stopped ones; CTID `LNN`; IP `10.100.L.NN`; MAC `02:ab:cd:00:0L:NN`; Kea reservation (check-then-create, reclaim
    only with exact convention MAC, reclaim requires separate confirmation listing all three
-   records); executor job; Unbound host override; Caddy subdomain (access list per exposure) +
-   handle; vzdump job membership. DNS: with the default `SITE_LOCAL_DNS=wildcard` no record is written
-(verified 2026-12-14: `*.example.net` is a Cloudflare wildcard and Unbound has no host overrides; the deploy
-design's Unbound step only applies to split-horizon setups). Confirm by typing the hostname. Execute step by step, stop at
-   first failure, show which steps completed.
+   records); executor job on the node with the lane's bridge and VLAN tag; Unbound host override; Caddy subdomain (access
+   list per exposure) + handle; vzdump job membership. DNS: with the default `SITE_LOCAL_DNS=wildcard` no record is written
+   (verified 2026-12-14: `*.example.net` is a Cloudflare wildcard and Unbound has no host overrides; the deploy
+   design's Unbound step only applies to split-horizon setups). Confirm by typing the hostname. Execute step by step, stop at
+   first failure, show which steps completed. A node whose daemon is older than 0.1.5 is refused: it would ignore the
+   bridge and VLAN and put the container on the management network.
 2. **Tailscale**: authorise device, set tags, disable key expiry, remove device.
 3. **Cluster spin-up**: deploy a workload from `apps/hub/src/catalog/k8s/*.yaml` templates
    (name, image, replicas, port, node selector floor/burst). Plan = server-side dry-run result.
-4. **Proxmox power**: start / shutdown / reboot a VM or LXC.
+4. **Proxmox power**: start / shutdown / reboot a VM or LXC. A start or reboot takes one confirm button on the plan page (the
+   web sends the guest's name itself); a shutdown is confirmed by typing the name.
 5. **Queue reorder** (`queue.reorder`): set the order of the waiting entries in one agent-heavy lane on one host (see agentQueue).
+6. **Update containers** (`guest.update`; refused below 500 MB free on a container that is over 70 % full): packages or app of 1 to 50 running LXCs, one job per container in order, stop at
+   the first failure. The plan warns about storage above 85 % and containers without a backup from the last week. Confirm
+   with the container's name, or `update N containers`.
+7. **Change a backup job** (`proxmox.backup-job`): switches one vzdump job on, or adds containers and VMs to its list (existing
+   members stay). A step that adds to such a list (`addToList`) reads the list again right before writing, so members that
+   joined meanwhile are kept. Refused for a job that picks its members itself or runs on another node; the plan says how many stay
+   without a backup. Confirm with the job id.
+8. **Wake a device** (`device.wake`): a saved device, sent by an online host on the same network (Proxmox nodes first). The web
+   sends the confirmation itself: one click, because turning a device on destroys nothing. It is planned, dry-run gated and
+   audited like the rest.
 
 All writes: audit row (who, when, plan JSON, dryRun flag, step results). In dry-run, execution
 returns the exact requests that **would** be sent.
@@ -264,7 +305,9 @@ returns the exact requests that **would** be sent.
 | Route | |
 |---|---|
 | `POST /daemon/v1/report` | bearer host token |
-| `GET /daemon/v1/jobs/next`, `POST /daemon/v1/jobs/:id/result` | bearer host token, executor hosts only |
+| `GET /daemon/v1/jobs/next`, `POST /daemon/v1/jobs/:id/result` | bearer host token, executor hosts, and `pi` hosts for `host.update` only |
+| `GET /cluster/updates`, `POST /cluster/updates/:hostId/cancel` | owner; package updates per Pi, and taking back one that waits |
+| `GET /activity/now` | what runs now, how many jobs wait, and what ended in the last day (agent threads, agent jobs, CI, Overwatch's own actions; no practice runs) |
 | `GET /overview` | the home screen payload (attention items + summary) |
 | `GET /hosts`, `GET /hosts/:id` | latest daemon data |
 | `POST /hosts` | enrol: create host, return token once (stored hashed) |
@@ -279,6 +322,9 @@ returns the exact requests that **would** be sent.
 | `GET /traces?host=&project=&model=&tool=&session=&q=&before=&limit=` | model requests (metadata only: time, host, project, session, model, tokens, tool names; never prompt or response text), newest first; `q` matches inside project, model, session or a tool name; `before` is the previous page's `(at, host, id)` cursor; the first page adds filter choices (7 days) and per-host capture health; kept 30 days |
 | `GET /alerts`, `POST /alerts/test` | phone-alert status (Home Assistant notify service, `HA_URL`/`HA_TOKEN`/`ALERT_NOTIFY_SERVICE`) and a test notification (audited) |
 | `GET /storage/ignored`, `POST /storage/ignored` | volumes the owner ignores; they leave host disks, totals, alerts, `host.disk.max` and the Homelab storage list. A view preference, so not audited |
+| `GET /homelab` | lanes with the identity the next container gets, updates per container, security notices, Wake-on-LAN devices and suggestions |
+| `POST /homelab/findings` | mark a notice as intended, or report it again (audited) |
+| `POST /homelab/devices`, `DELETE /homelab/devices/:id` | saved Wake-on-LAN devices |
 | `GET /events` | SSE stream of change notifications |
 
 ### "Attention" engine (the point of the app)
@@ -293,6 +339,19 @@ PRs waiting; disks > 85 %; Pi throttling; hosts silent > 3 reporting intervals; 
 stopped that were running yesterday; OPNsense firmware updates; Tailscale keys expiring < 14 d;
 agent jobs failed in the last 24 h; stale LLM threads with uncommitted work in their worktree.
 Each item links to its source.
+
+**Security notices** (`homelab:*`, one item per kind, linking to `/homelab#security`), computed from the Proxmox and OPNsense
+snapshots: Caddy sites without an access list, login or client certificate (a subdomain does not inherit its parent's list; an
+inverted list does not count); sites whose upstream is an address of the plan (NN 04 to 99) that no guest, lease,
+ARP entry or reservation of an existing guest uses; privileged containers; containers whose MAC, VLAN or node differs from their CTID's; running
+containers that do not start at boot; installed protection (CrowdSec, IDS) that is stopped. The owner can mark each notice as
+intended: it stays listed but leaves Attention. The mark covers that situation only: another container under the same CTID,
+another drift from the plan or another upstream is a new notice. Phone alerts are sent per notice, not per item. When a source
+is unreachable, or Caddy or the service list may not be read, the Security tab says what is not checked.
+Containers with security updates (warn), apps with a newer release (info) and nodes whose containers are not checked (info, one
+item per node, until its daemon can check) raise items linking to `/homelab#updates`.
+App versions are compared with the latest GitHub release, looked up at most every 6 h per repository (9 per 10 minutes, below
+the anonymous limit).
 
 **Config drift** (`config-drift`, info, one item per host): only hosts with the `workstation` role take part (a
 server or Pi would otherwise be flagged for every file and flag the workstations in turn). Offline hosts are included on
@@ -315,11 +374,21 @@ duplicates across ecosystems; cluster pod restarts.
 
 ## 3. Web (`apps/web`)
 
-Mobile-first, works at 360 px. Bottom tab bar on mobile, sidebar on desktop. Screens:
-**Overview** (attention list + health tiles + sparklines; **Fix with agent** turns picked attention items into an editable Claude Code prompt and a copyable `cd <folder> && claude -- '<prompt>'` command, nothing runs from the browser), **Hosts** (+ detail), **Projects**
-(filterable table, cards on mobile, one row per repository with its worktrees collapsed beneath), **Homelab** (Proxmox, OPNsense, Tailscale), **Cluster**
-(Pi nodes, pods, spin-up), **Dev** (CI, PRs, issues, agent queue, LLM threads), **Queue** (one section per agent-heavy lane with running jobs or held leases first, then waiting entries; per-lane Reorder mode with Up, Down and Top controls that opens the `queue.reorder` plan; job history and throughput below), **Skills**,
-**Metrics**, **Actions** (plan → confirm → result, audit log), **Print** (upload a file, printer settings and preview, queue, printer status panel), **Scan** (glass or feeder, presets, preview, share, copy), **Settings** (integrations
+Mobile-first, works at 320 px. Five areas (top bar on desktop, bottom bar on mobile) with a strip of pages below them,
+all defined in `src/nav.ts`; search (`⌘K`, `/`) jumps to any container, machine, project, site or page:
+- **Home**: a one-sentence headline, the attention list, tiles, recent work. **Fix with agent** turns picked attention items
+  into an editable Claude Code prompt and a copyable `cd <folder> && claude -- '<prompt>'` command; nothing runs from the
+  browser.
+- **Homelab**: Containers (list with search, **New container** at `/homelab/new`, one page per container or VM at
+  `/homelab/guests/:vmid`), Updates, Security, Backups (with a switch for disabled jobs), Network (OPNsense), Tailscale,
+  Cluster (Pi nodes, pods, spin-up). The sections of `/homelab` are in the URL hash, which alerts link to.
+- **Machines**: All machines (+ detail), Storage, Wake (Wake-on-LAN), Proxmox nodes, Charts (metrics).
+- **Code**: Activity (CI, PRs, issues, LLM threads), Projects (filterable table, one row per repository with its worktrees
+  collapsed beneath, and one page per project at `/projects?host=<id>&path=<folder>`), Agent queue (one section per agent-heavy lane with running jobs or held leases first, then waiting
+  entries; per-lane Reorder mode with Up, Down and Top controls that opens the `queue.reorder` plan; job history and
+  throughput below), AI usage, Skills, Traces.
+- **Tools**: Print (upload a file, printer settings and preview, queue, printer status panel), Scan (glass or feeder,
+  presets, preview, share, copy), Actions (plan → confirm → result, earlier plans, audit log), Settings (theme, integration
 status, host enrolment). Dark and light themes via CSS custom properties. Live updates via SSE.
 Accessible: semantic HTML, keyboard reachable, visible focus, contrast AA.
 

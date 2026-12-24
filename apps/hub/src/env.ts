@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Severity } from "@overwatch/protocol";
+import { Bridge, Severity } from "@overwatch/protocol";
 import { parseJson } from "./json.ts";
 
 const ForgeConfig = z.object({
@@ -16,6 +16,32 @@ const flag = z
   .string()
   .optional()
   .transform((v) => v === "1" || v === "true");
+
+// One place new containers can go. The identity convention ties all four together: CTID LNN <-> 10.100.L.NN <->
+// 02:ab:cd:00:0L:NN on VLAN L, so L has one digit.
+const Lane = z.object({
+  node: z.string().regex(/^[A-Za-z0-9-]{1,63}$/),
+  vlan: z.number().int().min(1).max(9),
+  bridge: Bridge,
+});
+export type Lane = z.infer<typeof Lane>;
+const lanesJson = z.string().transform((text, ctx) => {
+  try {
+    const lanes = parseJson(text, z.array(Lane).min(1));
+    if (
+      new Set(lanes.map((l) => l.vlan)).size !== lanes.length ||
+      new Set(lanes.map((l) => l.node)).size !== lanes.length
+    )
+      throw new Error("each node and each VLAN may appear once");
+    return lanes;
+  } catch (e) {
+    ctx.addIssue({
+      code: "custom",
+      message: `SITE_LANES must be a JSON array of {node, vlan, bridge}: ${e instanceof Error ? e.message : String(e)}`,
+    });
+    return z.NEVER;
+  }
+});
 
 const forgesJson = z.string().transform((text, ctx) => {
   try {
@@ -92,8 +118,13 @@ export const RawEnv = z.object({
   SITE_DOMAIN: z.string().default("example.net"),
   SITE_ACCESS_LIST: z.string().default("LAN and VPN"),
   SITE_CADDY_SECTION: z.string().default("Homelab"),
-  // The identity convention (CTID 6NN <-> 10.100.80.NN <-> 02:ab:cd:00:06:NN) only holds for this subnet.
-  SITE_KEA_SUBNET: z.literal("10.100.80.0/24").default("10.100.80.0/24"),
+  // Proxmox nodes new containers can be launched on, each with its VLAN and the bridge that carries it.
+  SITE_LANES: lanesJson.default([
+    { node: "proxmox", vlan: 6, bridge: "vmbr2" },
+    { node: "pve2", vlan: 8, bridge: "vmbr0" },
+  ]),
+  // Where the latest release of an app is looked up (public data, no token).
+  GITHUB_API_URL: z.url({ protocol: /^https?$/ }).default("https://api.github.com"),
   // How published hostnames resolve. "wildcard": a DNS wildcard (*.example.net via Cloudflare, verified 2026-12-14)
   // already covers every new subdomain, so no record is written. "unbound": add a per-app Unbound host override
   // pointing at SITE_CADDY_IP (split-horizon setups).
@@ -150,11 +181,12 @@ export type Env = {
   releases: { repo: string; forge: { config: ForgeConfig; token: string | undefined } } | null;
   gitops: { repo: string; url: string; token: string; plansPath: string } | null;
   catalogUrl: string | undefined;
+  githubApiUrl: string;
   site: {
     domain: string;
     accessList: string;
     caddySection: string;
-    keaSubnet: string;
+    lanes: Lane[];
     localDns: "wildcard" | "unbound";
     caddyIp: string | undefined;
     vzdumpJob: string | undefined;
@@ -324,11 +356,12 @@ export function parseEnv(raw: Record<string, string | undefined>): Env {
     releases: releaseConfig,
     gitops: gitopsConfig,
     catalogUrl: e.COMMUNITY_SCRIPTS_CATALOG_URL,
+    githubApiUrl: e.GITHUB_API_URL.replace(/\/$/, ""),
     site: {
       domain: e.SITE_DOMAIN,
       accessList: e.SITE_ACCESS_LIST,
       caddySection: e.SITE_CADDY_SECTION,
-      keaSubnet: e.SITE_KEA_SUBNET,
+      lanes: e.SITE_LANES,
       localDns: e.SITE_LOCAL_DNS,
       caddyIp: e.SITE_CADDY_IP,
       vzdumpJob: e.SITE_VZDUMP_JOB,

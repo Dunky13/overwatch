@@ -38,21 +38,35 @@ export const fullEnv: Record<string, string> = {
   SITE_LOCAL_DNS: "unbound",
   SITE_CADDY_IP: "10.100.1.1",
   SITE_VZDUMP_JOB: "backup-1",
+  SITE_LANES: '[{"node":"pve","vlan":6,"bridge":"vmbr2"}]',
 };
 
-// Pretends the PVE daemon reported its script mirror.
-export function seedMirror(db: Db, hostId: string, apps: string[]): void {
-  const row = {
-    hostId,
-    section: "executorCatalog",
-    data: JSON.stringify({ ok: true, scriptsDir: "/usr/local/community-scripts", apps }),
-    reportedAt: new Date(),
-    receivedAt: new Date(),
-  };
+export function seedSection(db: Db, hostId: string, section: string, data: unknown): void {
+  const row = { hostId, section, data: JSON.stringify(data), reportedAt: new Date(), receivedAt: new Date() };
   db.insert(daemonSections)
     .values(row)
     .onConflictDoUpdate({ target: [daemonSections.hostId, daemonSections.section], set: row })
     .run();
+}
+
+export const pveInfo = {
+  hostname: "pve",
+  os: "linux",
+  osVersion: "13",
+  kernel: "6",
+  arch: "x86_64",
+  model: null,
+  cpuCount: 8,
+  memTotalBytes: 1,
+  bootTime: "2026-01-01T00:00:00Z",
+  daemonVersion: "0.1.5",
+  roles: ["pve"],
+};
+
+// Pretends the PVE daemon reported itself and its script mirror.
+export function seedMirror(db: Db, hostId: string, apps: string[], info: object = {}): void {
+  seedSection(db, hostId, "host", { ...pveInfo, ...info });
+  seedSection(db, hostId, "executorCatalog", { ok: true, scriptsDir: "/usr/local/community-scripts", apps });
 }
 
 export type Call = { method: string; url: string; body: string | undefined };

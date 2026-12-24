@@ -12,9 +12,11 @@ import {
   ContainersSample,
   ExecutorCatalogSample,
   ExecutorJob,
+  GuestUpdates,
   HostInfo,
   LlmThread,
   LlmThreadsSample,
+  OsUpdatesSample,
   Project,
   ProjectsSample,
   Skill,
@@ -81,6 +83,8 @@ export const HostSummary = z.object({
   memUsedBytes: int.nullable(),
   memTotalBytes: int.nullable(),
   diskMaxPercent: num.nullable(),
+  // Mount point of that fullest disk.
+  diskMaxMount: z.string().nullable(),
   // Busiest GPU, and the fullest GPU memory where the platform reports a total; null without a readable GPU.
   gpuPercent: num.nullable(),
   gpuMemPercent: num.nullable(),
@@ -88,6 +92,8 @@ export const HostSummary = z.object({
   // query scans a day of samples); null there when none were stored, and null in every other view.
   peaks: z.object({ cpu: num.nullable(), mem: num.nullable(), gpu: num.nullable() }),
   piThrottled: int.nullable(),
+  // Silent, and the cluster took it out of service first: switched off on purpose.
+  asleep: z.boolean(),
   daemonVersion: z.string().nullable(),
   latestDaemonVersion: z.string().nullable(),
   outdated: z.boolean(),
@@ -275,7 +281,9 @@ export const ProjectActivity = z.object({
     }),
   ),
 });
-export const ProjectList = z.object({ projects: z.array(ProjectView), total: int });
+// Machines whose daemon tried to read this and failed: their part of the list is missing.
+const Unread = z.array(z.object({ hostId: z.string(), hostName: z.string(), error: z.string() })).default([]);
+export const ProjectList = z.object({ projects: z.array(ProjectView), total: int, unread: Unread });
 
 // ---------- threads, skills, queue ----------
 
@@ -285,6 +293,7 @@ export const ThreadList = z.object({
   counts: z.array(z.object({ hostId: z.string(), source: LlmThread.shape.source, total: int, active24h: int })),
   // Per host running T3 Code: when its threads were working over the last week.
   timelines: z.array(AgentTimeline.extend({ hostId: z.string(), hostName: z.string(), error: z.string().nullable() })),
+  unread: Unread,
 });
 
 export const SkillView = Skill.extend({ hostId: z.string(), hostName: z.string() });
@@ -306,7 +315,7 @@ export const QueueLaneView = AgentLane.extend({
   // From the host's agentQueue section: whether its agent-heavy can reorder (absent: its daemon does not say).
   canMove: z.boolean().optional(),
 });
-export const QueueList = z.object({ jobs: z.array(QueueJobView), lanes: z.array(QueueLaneView) });
+export const QueueList = z.object({ jobs: z.array(QueueJobView), lanes: z.array(QueueLaneView), unread: Unread });
 
 // ---------- integrations ----------
 
@@ -353,6 +362,17 @@ export const ProxmoxSnapshot = z.object({
       netout: num,
       uptime: int,
       tags: z.array(z.string()),
+      // LXC only, and only when the guest's config could be read.
+      config: z
+        .object({
+          unprivileged: z.boolean(),
+          onboot: z.boolean(),
+          bridge: z.string().nullable(),
+          vlan: int.nullable(),
+          mac: z.string().nullable(),
+          ip: z.string().nullable(),
+        })
+        .optional(),
     }),
   ),
   storage: z.array(z.object({ storage: z.string(), node: z.string(), status: z.string(), used: num, total: num })),
@@ -380,6 +400,10 @@ export const ProxmoxSnapshot = z.object({
           storage: z.string().nullable(),
           nextRunAt: iso.nullable(),
           vmids: z.array(int),
+          // Picks its guests itself ("all" or a pool), so nothing can be added to a list.
+          ownPick: z.boolean().default(false),
+          // Runs for guests on this node only.
+          node: z.string().nullable().default(null),
         }),
       ),
       guests: z.array(
@@ -431,7 +455,18 @@ export const OpnsenseSnapshot = z.object({
       lossPercent: num.nullable(),
     }),
   ),
-  interfaces: z.array(z.object({ name: z.string(), device: z.string(), rxBytes: num, txBytes: num })),
+  interfaces: z.array(
+    z.object({
+      // The name given to it on the firewall, else the device.
+      name: z.string(),
+      device: z.string(),
+      // The firewall's own addresses on it ("10.100.50.1/24"). Without one it carries no network of its own.
+      addresses: z.array(z.string()).default([]),
+      // Everything that passed since the firewall started.
+      rxBytes: num,
+      txBytes: num,
+    }),
+  ),
   keaLeases: z.array(
     z.object({ ip: z.string(), mac: z.string(), hostname: z.string().nullable(), state: z.string().nullable() }),
   ),
@@ -458,7 +493,21 @@ export const OpnsenseSnapshot = z.object({
     subdomains: z.array(CaddyRecord),
     handles: z.array(CaddyRecord),
     accessLists: z.array(CaddyRecord),
+    // Every enabled site with where it goes and what keeps strangers out. Absent = Caddy could not be read (needs the
+    // "Services: Caddy" privilege), which is not the same as no sites.
+    sites: z
+      .array(
+        z.object({
+          fqdn: z.string(),
+          upstreams: z.array(z.object({ host: z.string(), port: z.string().nullable() })),
+          // Access list name, "login" for forward auth, basic auth or client certificates; null = open to anyone.
+          gate: z.string().nullable(),
+        }),
+      )
+      .optional(),
   }),
+  // Devices the firewall has seen recently. Optional: needs the "Diagnostics: ARP Table" privilege.
+  arp: z.array(z.object({ ip: z.string(), mac: z.string(), vendor: z.string().nullable() })).optional(),
   services: z.array(z.object({ name: z.string(), description: z.string().nullable(), running: z.boolean() })),
 });
 
@@ -478,6 +527,8 @@ export const ForgesSnapshot = z.object({
           openIssues: int,
           htmlUrl: z.string(),
           defaultBranchCi: CiStatus,
+          // False: CI and pull requests were not read, because it is not among the most recently active or the read failed.
+          detailsRead: z.boolean().optional(),
         }),
       ),
       // Open pull requests of the most recently active repos (title/author for the activity feed).
@@ -548,6 +599,8 @@ export const K3sSnapshot = z.object({
       labels: z.record(z.string(), z.string()),
       // node-role.kubernetes.io/control-plane label present.
       controlPlane: z.boolean().default(false),
+      // Taken out of service (cordoned). Not ready as well: switched off on purpose, for example by the Pi scale-down.
+      cordoned: z.boolean().default(false),
       osImage: z.string().default(""),
       kernelVersion: z.string().default(""),
     }),
@@ -759,6 +812,8 @@ export const AttentionItem = z.object({
   id: z.string(),
   // Items sharing a group are one thing for phone alerts (e.g. the pods of one workload, whose names change).
   group: z.string().optional(),
+  // What a summarizing item stands for: each part alerts on its own, so a new one is not hidden by those already known.
+  parts: z.array(z.object({ id: z.string(), severity: Severity, title: z.string(), detail: z.string() })).optional(),
   severity: Severity,
   kind: z.string(),
   title: z.string(),
@@ -781,6 +836,9 @@ export const Overview = z.object({
   summary: z.object({
     hostsTotal: int,
     hostsOnline: int,
+    hostsAsleep: int,
+    // Over machines and Proxmox storage, like the Storage page.
+    fullestDisk: z.object({ name: z.string(), percent: num }).nullable(),
     projectsTotal: int,
     projectsDirty: int,
     guestsRunning: int,
@@ -795,6 +853,113 @@ export const Overview = z.object({
   dryRun: z.boolean(),
 });
 export type Overview = z.infer<typeof Overview>;
+
+// ---------- homelab management ----------
+
+export const MacAddress = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^([0-9a-f]{2}:){5}[0-9a-f]{2}$/, "Use a MAC address like 2c:f0:5d:11:22:33");
+
+// Where a new container can go: one Proxmox node with its VLAN and bridge.
+export const LaneView = z.object({
+  node: z.string(),
+  vlan: int,
+  bridge: z.string(),
+  subnet: z.string(),
+  // What the next container there would get, from the last poll. The plan decides again from live data.
+  next: z.object({ ctid: int, ip: z.string(), mac: z.string(), reclaims: z.string().nullable() }).nullable(),
+  apps: z.array(z.string()),
+  // Why nothing can be launched there now; null = ready.
+  unavailable: z.string().nullable(),
+});
+export type LaneView = z.infer<typeof LaneView>;
+
+export const GuestUpdateView = GuestUpdates.extend({
+  node: z.string(),
+  name: z.string(),
+  checkedAt: iso,
+  latest: z.object({ version: z.string(), url: z.string() }).nullable(),
+  appUpdate: z.boolean(),
+});
+export type GuestUpdateView = z.infer<typeof GuestUpdateView>;
+
+// ---------- package updates of the Raspberry Pis ----------
+
+export const PiUpdate = z.object({
+  hostId: z.string(),
+  name: z.string(),
+  online: z.boolean(),
+  // Switched off on purpose, see HostSummary.asleep.
+  asleep: z.boolean(),
+  // It runs the cluster, so it goes last.
+  controlPlane: z.boolean(),
+  // Why it cannot be updated from here now, and whether a newer daemon solves that.
+  blocked: z.object({ reason: z.string(), oldDaemon: z.boolean() }).nullable(),
+  // Null: this machine has not looked yet. `error` when it tried and could not.
+  check: OsUpdatesSample.nullable(),
+  // The newest update asked for. `waiting`: its turn has not come, or the machine is off.
+  job: z
+    .object({
+      state: z.enum(["waiting", "running", "succeeded", "failed"]),
+      // When it was asked for, started or ended.
+      at: iso,
+      log: z.string(),
+    })
+    .nullable(),
+});
+export type PiUpdate = z.infer<typeof PiUpdate>;
+export const PiUpdateList = z.object({ pis: z.array(PiUpdate) });
+
+export const FindingKind = z.enum(["open", "dead-route", "privileged", "identity", "autostart", "service", "host"]);
+export type FindingKind = z.infer<typeof FindingKind>;
+export const Finding = z.object({
+  // Names the situation, not only the container or site: a changed situation is a new finding, so an old "intended" does
+  // not cover it.
+  key: z.string(),
+  kind: FindingKind,
+  // The container, site or service it is about.
+  subject: z.string(),
+  vmid: int.nullable(),
+  // The machine it was found on, and the check: the same problem on ten machines is listed under one heading.
+  host: z.object({ id: z.string(), check: z.string() }).optional(),
+  severity: Severity,
+  title: z.string(),
+  detail: z.string(),
+  // The owner looked at it and it is meant to be this way: listed, but no longer in Attention.
+  acknowledged: z.boolean(),
+});
+export type Finding = z.infer<typeof Finding>;
+export const AcknowledgeRequest = z.object({ key: z.string().min(1).max(2000), acknowledged: z.boolean() });
+
+export const WakeDeviceInput = z.object({ name: z.string().trim().min(1).max(60), mac: MacAddress, ip: z.ipv4() });
+export const WakeDevice = z.object({
+  id: z.string(),
+  ...WakeDeviceInput.shape,
+  // Name of the online host that would send the packet; null = no host on that network.
+  relay: z.string().nullable(),
+});
+export type WakeDevice = z.infer<typeof WakeDevice>;
+export const WakeDeviceIdParam = z.object({ id: z.uuid() });
+
+export const HomelabView = z.object({
+  lanes: z.array(LaneView),
+  updates: z.object({
+    guests: z.array(GuestUpdateView),
+    // Nodes whose containers are not checked, and why.
+    // `oldDaemon`: the machine whose daemon is too old for it.
+    unchecked: z.array(
+      z.object({ node: z.string(), guests: int, reason: z.string(), oldDaemon: z.string().optional() }),
+    ),
+  }),
+  findings: z.array(Finding),
+  // What the machines' security checks could not look at.
+  securityUnchecked: z.array(z.string()),
+  devices: z.array(WakeDevice),
+  suggestions: z.array(z.object({ name: z.string(), ip: z.string(), mac: z.string(), vendor: z.string().nullable() })),
+});
+export type HomelabView = z.infer<typeof HomelabView>;
 
 // ---------- metrics ----------
 
@@ -827,6 +992,9 @@ export const PlannedHttpRequest = z.object({
   // String values "$ref:<stepId>.<field>" are replaced by that field of the earlier step's response.
   body: z.json().optional(),
   contentType: z.enum(["json", "merge-patch"]).default("json"),
+  // The body field is a comma list others may change while the plan runs: right before sending, the current list is read
+  // from the same path and only these values are added to it. The body shows the list as it was when planning.
+  addToList: z.object({ field: z.string(), values: z.array(z.string()) }).optional(),
 });
 // Last step of a launch: resolve the hostname and GET it over normal TLS; success is any non-5xx response.
 export const PlannedVerify = z.object({
@@ -838,8 +1006,10 @@ export const PlannedVerify = z.object({
 export const PlannedExecutorJob = z.object({
   kind: z.literal("executor"),
   spec: ExecutorJob.shape.spec,
-  // Target host of a skill-settings job; community-script jobs always go to the PVE executor host.
+  // The host that must run the job. Optional only so stored plans from before every job named one still parse.
   hostId: z.string().optional(),
+  // The machine is off: leave the job for when it is next on, and do not wait for it.
+  whenOn: z.boolean().optional(),
 });
 export const PlanStep = z.object({
   id: z.string(),
@@ -900,6 +1070,16 @@ export const Plan = z.object({
   // dry-run-complete: the plan was dry-run executed; make a new plan to run it for real.
   status: z.enum(["planned", "executing", "succeeded", "failed", "expired", "dry-run-complete"]),
   execution: ExecutionResult.nullable(),
+  // While it executes: what the step after the finished ones is doing. Only on a single plan, not in lists.
+  live: z
+    .object({
+      // waiting: another plan of the same action goes first. starting: the machine has not taken the job yet.
+      state: z.enum(["waiting", "starting", "running"]),
+      since: iso,
+      waitsFor: z.string().nullable(),
+      log: z.string(),
+    })
+    .optional(),
 });
 export type Plan = z.infer<typeof Plan>;
 
@@ -1018,10 +1198,27 @@ export const ActivityItem = z.object({
 });
 export const ActivityList = z.object({ items: z.array(ActivityItem) });
 
+// What runs now and what ended in the last day, in one line each.
+export const GoingOn = z.object({
+  id: z.string(),
+  kind: z.enum(["thread", "job", "ci", "action"]),
+  title: z.string(),
+  project: z.string().nullable(),
+  // The machine, or the forge a CI run is on.
+  where: z.string(),
+  // Start of what runs, end of what ended.
+  at: iso,
+  state: z.enum(["running", "done", "failed", "stopped"]),
+  href: z.string().optional(),
+});
+export type GoingOn = z.infer<typeof GoingOn>;
+export const WhatsGoingOn = z.object({ running: z.array(GoingOn), waiting: int, ended: z.array(GoingOn) });
+export type WhatsGoingOn = z.infer<typeof WhatsGoingOn>;
+
 // ---------- events (SSE payload) ----------
 
 export const ChangeEvent = z.object({
-  type: z.enum(["report", "integration", "plan", "job", "host", "pairing", "storage"]),
+  type: z.enum(["report", "integration", "plan", "job", "host", "pairing", "storage", "homelab"]),
   id: z.string(),
   at: iso,
 });

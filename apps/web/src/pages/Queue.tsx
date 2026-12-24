@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { z } from "zod";
-import type { QueueList } from "@overwatch/protocol";
+import { jobCancelled, type QueueList } from "@overwatch/protocol";
 import { HostName } from "../identity.tsx";
 import { HostMark, identity } from "../identity.tsx";
 import { bytes, duration } from "../format.ts";
@@ -13,14 +13,16 @@ import { Async, Empty, PageHeader, Section, Time } from "../ui.tsx";
 const PITCH = 52;
 // A held lease or paused job occupies a slot but is not running. An ended lease shows agent-heavy's
 // own reason ("Dropped (owner exited)"), so a lost place in a lane is visible.
-const stateLabel = (j: Pick<QueueJob, "state" | "kind" | "phase">, k: JobKind) =>
+const stateLabel = (j: Pick<QueueJob, "state" | "exitCode" | "kind" | "phase">, k: JobKind) =>
   j.state === "held"
     ? "Held"
     : j.state === "paused"
       ? "Paused"
-      : j.kind === "lease" && k === "done" && j.phase
-        ? j.phase
-        : KIND_LABEL[k];
+      : jobCancelled(j.state, j.exitCode)
+        ? "Cancelled"
+        : j.kind === "lease" && k === "done" && j.phase
+          ? j.phase
+          : KIND_LABEL[k];
 const KIND_LABEL: Record<JobKind, string> = {
   running: "Running",
   waiting: "Waiting",
@@ -96,7 +98,7 @@ function LaneSection({ lane, jobs, multiHost }: { lane: QueueLane; jobs: QueueJo
           <strong>{name}</strong>
           <span className="muted small">
             {j.project || (lease ? `${lane.label} lease` : "no project")}
-            {j.branch ? ` @ ${j.branch}` : ""}
+            {j.branch ? ` @ ${j.branch}` : ""} on {j.hostName}
           </span>
         </span>
         <span className="row-state muted small">

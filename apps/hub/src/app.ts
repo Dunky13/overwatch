@@ -32,6 +32,7 @@ import { ScanError, type ScanClient } from "./scan.ts";
 import { scanRoutes } from "./routes/scan.ts";
 import { printer3dRoutes } from "./routes/printer3d.ts";
 import { alertRoutes } from "./routes/alerts.ts";
+import { homelabRoutes } from "./routes/homelab.ts";
 import type { Alerts } from "./alerts.ts";
 
 export type AppDeps = {
@@ -192,6 +193,7 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(scanRoutes, { deps });
   await app.register(printer3dRoutes, { deps });
   await app.register(alertRoutes, { deps });
+  await app.register(homelabRoutes, { deps });
 
   const dist = deps.env.webDist;
   if (dist && existsSync(join(dist, "index.html"))) {

@@ -64,6 +64,24 @@ The manual equivalent:
   (`updateAvailable` in the report response), or press "update now" on a host
   (`POST /api/hosts/:id/update`). Outdated daemons show up as attention items.
 
+## Update the Raspberry Pis
+
+Cluster page, "System updates". Every Pi that boots over the network has its own copy of the system, so a change to the
+golden image only reaches Pis made after it. Each Pi therefore installs its own updates, one at a time, the one that runs the
+cluster last. A Pi that is off does it when it is next on. It needs daemon 0.1.7 on the Pi and the `pi` role.
+
+- **A way back:** Overwatch makes none. On the NAS, before you start:
+  `zfs snapshot <pool>/<path>/roots/<pi>@before-update`. To return: switch the Pi off, then `zfs rollback` to that snapshot. That undoes everything else
+  written to its folder since, too.
+- **The kernel** comes from the TFTP server and is not touched; it has its own procedure in the netboot repository.
+- **Power:** a Pi refuses to shut down while it updates. Whatever cuts its power must first see that it is off. A
+  scale-down that powers off a group of Pis must accept members that are off already, or one Pi that refuses leaves the
+  others halted with the power on.
+- Do not shut down the NAS during an update: the Pi would wait for its disk, and an emergency shutdown of the cluster waits
+  for the Pi.
+- **Failed or cut off:** the Cluster page shows the log and "Try again", which first finishes what was cut off.
+- New golden image: update it too when you want new Pis to start current.
+
 ## Enable the executor on the PVE host
 
 1. Mirror the community-scripts repo to the path in the daemon's `[executor] scripts_dir`.
@@ -74,6 +92,32 @@ The manual equivalent:
    drops the flag). The daemon then reports its script mirror (`executorCatalog`), and **that mirror decides
    which apps can be launched**; `COMMUNITY_SCRIPTS_CATALOG_URL` only adds names and default ports.
 4. Keep `OVERWATCH_DRY_RUN=true` until a plan looks right; only the literal `false` enables live writes.
+
+A second Proxmox node works the same way: repeat steps 1 to 3 there. Until then its containers are listed as "not checked" on
+Homelab, Updates, and the node cannot be picked for a new container. Which nodes take new containers, on which VLAN and
+bridge, is `SITE_LANES` in `hub.env` (it replaces `SITE_KEA_SUBNET`, which is ignored now).
+
+New containers, container updates and Wake-on-LAN need daemon **0.1.5** or newer on the node.
+
+### Updating containers
+
+- Each container gets a snapshot `overwatch-preupdate-<unix time>` first. The job log ends with the command to undo the
+  update; `pct listsnapshot <ctid>` shows the name too. To undo: `pct rollback <ctid> <snapshot>`.
+- The snapshot stays until the next update that succeeds and grows with every change; remove it with
+  `pct delsnapshot <ctid> <snapshot>` when storage is tight. It is on the same disk, so it is not a backup.
+- After a failed update, roll back to its snapshot before you try again. A retry that fails too keeps both snapshots; one that
+  succeeds deletes the older one. On ZFS only the newest snapshot can be rolled back to: delete the newer one first.
+- An update that has started is not interrupted when the hub cancels or gives up waiting. A single step (one container's
+  packages or app) is killed after 2 hours. The container's state is reported at the next hourly check.
+- **App updates run current code from GitHub as root on the node.** `update-apps.sh` comes from the script mirror, but it
+  fetches its helpers and the app's script from the `main` branch of community-scripts. Without internet they fail.
+
+### Optional OPNsense privileges for the hub's API user
+
+- **Diagnostics: ARP Table**: more Wake-on-LAN suggestions (devices without a DHCP lease) and fewer false "points at nothing"
+  notices.
+- **Status: Services**: lets Overwatch notice that CrowdSec or the IDS is stopped. It also allows restarting services, so
+  leave it out if you prefer; the Security tab then says services are not checked.
 
 ### What a launch does and guards against
 

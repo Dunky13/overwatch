@@ -4,6 +4,7 @@ import {
   TraceList,
   TraceQuery,
   ActivityList,
+  WhatsGoingOn,
   UsageQuery,
   UsageResponse,
   ApiError,
@@ -53,14 +54,22 @@ import {
 } from "../integrations/daemons/hosts.ts";
 import { readRow, readSnapshot, rowToStatus } from "../integrations/store.ts";
 import { listSeries, queryMetrics } from "../metrics.ts";
-import { executorMirror } from "../actions/mirror.ts";
-import { recentActivity } from "../activity.ts";
+import { nodeMirror } from "../actions/mirror.ts";
+import { recentActivity, whatsGoingOn } from "../activity.ts";
+import { listPlans } from "../actions/engine.ts";
 import { DAY_MS, sortAttention, unpackSnapshots } from "../attention.ts";
 import { localDate, usageFor } from "../usage.ts";
 import { allProjects, allSnapshots, buildOverview, integrationStatuses } from "../overview.ts";
 import { eq } from "drizzle-orm";
 import { hosts, skillUsageDaily } from "../db/schema.ts";
 import { toJson } from "../json.ts";
+
+// A machine without the tool leaves the section out; one that could not read it says why.
+const unread = (all: ReturnType<typeof listHosts>, section: "projects" | "llmThreads" | "agentQueue") =>
+  all.flatMap(({ summary, sections }) => {
+    const s = sections[section];
+    return s && !s.ok ? [{ hostId: summary.id, hostName: summary.name, error: s.error }] : [];
+  });
 
 export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance, { deps }) => {
   const app = instance.withTypeProvider<ZodTypeProvider>();
@@ -78,7 +87,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
   }));
 
   app.get("/api/overview", { schema: { response: { 200: Overview } } }, async () => {
-    const o = buildOverview(db, deps.runtimes, deps.now(), deps.env.dryRun, deps.releases);
+    const o = buildOverview(db, deps.runtimes, deps.now(), deps.env.dryRun, deps.env.site.lanes, deps.releases);
     return { ...o, attention: sortAttention([...alertsFailingItem(deps.alerts), ...o.attention]) };
   });
 
@@ -191,7 +200,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
       (p) =>
         (!req.query.host || p.hostId === req.query.host) && (!req.query.filter || p.flags.includes(req.query.filter)),
     );
-    return { projects: all, total: all.length };
+    return { projects: all, total: all.length, unread: unread(listHosts(db, deps.now()), "projects") };
   });
 
   app.get("/api/integrations", { schema: { response: { 200: IntegrationList } } }, async () => ({
@@ -259,7 +268,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
         },
       ];
     });
-    return { threads, counts, timelines };
+    return { threads, counts, timelines, unread: unread(hs, "llmThreads") };
   });
 
   app.get("/api/traces", { schema: { querystring: TraceQuery, response: { 200: TraceList } } }, async (req) =>
@@ -304,6 +313,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
         const canMove = q.canMove === undefined ? {} : { canMove: q.canMove };
         return (q.lanes ?? []).map((l) => ({ ...l, ...of(h), ...canMove }));
       }),
+      unread: unread(all, "agentQueue"),
     };
   });
 
@@ -325,17 +335,38 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
     };
   });
 
+  app.get("/api/activity/now", { schema: { response: { 200: WhatsGoingOn } } }, async () => {
+    const now = deps.now();
+    return whatsGoingOn(
+      listHosts(db, now).map((h) => ({
+        id: h.row.id,
+        name: h.row.name,
+        online: h.summary.online,
+        sections: h.sections,
+      })),
+      unpackSnapshots(allSnapshots(db, deps.runtimes)),
+      listPlans(db, now, 200),
+      now,
+    );
+  });
+
   app.get(
     "/api/catalog/community-scripts",
     { schema: { response: { 200: CatalogList, 409: ApiError } } },
     async (_req, reply) => {
-      // The PVE host's mirror decides what is installable; the remote catalog (when set) adds names/ports/descriptions.
-      const mirror = executorMirror(db);
-      if ("error" in mirror)
-        return reply.status(409).send({ statusCode: 409, error: "Conflict", message: mirror.error });
+      // The PVE nodes' mirrors decide what is installable (which node has what: GET /api/homelab); the remote catalog
+      // (when set) adds names/ports/descriptions.
+      const mirrors = deps.env.site.lanes.map((l) => nodeMirror(db, l.node));
+      const slugs = [...new Set(mirrors.flatMap((m) => ("error" in m ? [] : m.apps)))].toSorted();
+      if (slugs.length === 0)
+        return reply.status(409).send({
+          statusCode: 409,
+          error: "Conflict",
+          message: mirrors.map((m) => ("error" in m ? m.error : "The script mirror is empty.")).join(" "),
+        });
       const meta = new Map((await deps.catalog?.list().catch(() => []))?.map((a) => [a.slug, a]) ?? []);
       return {
-        apps: mirror.apps.map((slug) => {
+        apps: slugs.map((slug) => {
           const m = meta.get(slug);
           return {
             slug,

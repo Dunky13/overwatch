@@ -65,6 +65,7 @@ const Nodes = z.object({
   items: z.array(
     z.looseObject({
       metadata: Meta,
+      spec: z.looseObject({ unschedulable: z.boolean().default(false) }).default({ unschedulable: false }),
       status: z.looseObject({
         conditions: z.array(z.looseObject({ type: z.string(), status: z.string() })).default([]),
         allocatable: z
@@ -242,6 +243,7 @@ export const k3s = defineIntegration({
           podCount: podsByNode.get(n.metadata.name)?.length ?? 0,
           labels: n.metadata.labels ?? {},
           controlPlane: "node-role.kubernetes.io/control-plane" in (n.metadata.labels ?? {}),
+          cordoned: n.spec.unschedulable,
           osImage: n.status.nodeInfo.osImage,
           kernelVersion: n.status.nodeInfo.kernelVersion,
         };
