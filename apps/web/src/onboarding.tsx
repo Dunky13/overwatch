@@ -47,7 +47,7 @@ export function PairingCard({ p }: { p: z.infer<typeof PairingView> }) {
         <span className="pairing-digits mono" aria-label={`Code ${p.code.split("").join(" ")}`}>
           {formatCode(p.code)}
         </span>
-        <span className="muted small">Check this matches the code on the host.</span>
+        <span className="muted small">Check this matches the code on the machine.</span>
       </div>
       <div className="pairing-body">
         <strong>{p.hostname}</strong>
@@ -59,7 +59,7 @@ export function PairingCard({ p }: { p: z.infer<typeof PairingView> }) {
         {isPve ? (
           <label className="check">
             <input type="checkbox" checked={executor} onChange={(e) => setExecutor(e.target.checked)} /> Executor (runs
-            install jobs on this Proxmox host)
+            install jobs on this Proxmox server)
           </label>
         ) : null}
         {err ? (
@@ -98,7 +98,7 @@ export function PairingCard({ p }: { p: z.infer<typeof PairingView> }) {
 export function PairingList({ pairings }: { pairings: z.infer<typeof PairingView>[] }) {
   if (pairings.length === 0) return null;
   return (
-    <ul className="pairings" aria-label="Hosts waiting for approval">
+    <ul className="pairings" aria-label="Machines waiting for approval">
       {pairings.map((p) => (
         <PairingCard key={p.id} p={p} />
       ))}
@@ -157,7 +157,7 @@ function UnmonitoredRow({ item }: { item: z.infer<typeof UnmonitoredItem> }) {
 export function NotMonitored() {
   const q = useUnmonitored();
   return (
-    <Async q={q} label="Looking for hosts without a daemon">
+    <Async q={q} label="Looking for machines without a daemon">
       {({ items }) => {
         const candidates = items.filter((i) => i.kind === "candidate");
         const devices = items.filter((i) => i.kind === "device");
@@ -165,8 +165,8 @@ export function NotMonitored() {
           <>
             {candidates.length === 0 ? (
               <Empty title="Every known machine has a daemon">
-                Tailscale machines, Proxmox nodes and Pi-subnet hosts without one would be listed here. Proxmox guests
-                are monitored through the Proxmox integration.
+                Tailscale machines, Proxmox nodes and Pi-subnet machines without one would be listed here. Proxmox
+                guests are monitored through the Proxmox integration.
               </Empty>
             ) : (
               <ul className="unmons">

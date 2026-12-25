@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { ExecutionResult, Plan } from "@overwatch/protocol";
+import { ExecutionResult, Plan, ProxmoxSnapshot } from "@overwatch/protocol";
 import { resolveRefs } from "../src/actions/refs.ts";
 import { auditLog, executorJobs } from "../src/db/schema.ts";
+import { saveOk } from "../src/integrations/store.ts";
 import { fakeFetch, fullEnv, makeApp } from "./helpers.ts";
 import { jsonH, launch, setup } from "./world.ts";
 
@@ -241,6 +242,48 @@ describe("other actions", () => {
     const useless = { jobId: "backup-1", addVmids: [601] };
     for (const input of [{ jobId: "..", enable: true }, { jobId: "backup-1" }, useless])
       expect((await plan("proxmox.backup-job", input)).statusCode).toBe(422);
+  });
+
+  it("starts one backup to the storage its job uses, and only when it may write there", async () => {
+    const guests = [
+      { type: "lxc", vmid: 610, name: "grafana", node: "pve", status: "running" },
+      { type: "lxc", vmid: 611, name: "in-no-job", node: "pve", status: "running" },
+    ];
+    const seed = (db: Parameters<typeof saveOk>[0]) => {
+      const job = { id: "nightly", enabled: true, schedule: "03:00", storage: "backup-nas", nextRunAt: null };
+      const data = {
+        nodes: [],
+        guests: [],
+        nextId: 612,
+        storage: [],
+        tasks: [],
+        backups: {
+          jobs: [{ ...job, vmids: [610], ownPick: false, node: null }],
+          guests: [],
+          lastRuns: [],
+          historySince: "2026-12-01T00:00:00Z",
+          errors: [],
+        },
+      };
+      saveOk(db, { id: "proxmox", data: ProxmoxSnapshot.parse(data) }, new Date());
+    };
+    const may = await setup({ guests, permissions: { "Datastore.AllocateSpace": 0 } }); // 0: not for what is below it
+    seed(may.db);
+    const p = Plan.parse((await may.plan("proxmox.backup-now", { vmid: 610 })).json());
+    expect(p.steps.map((x) => x.request)).toMatchObject([
+      { method: "POST", path: "/nodes/pve/vzdump", body: { vmid: "610", storage: "backup-nas", remove: 0 } },
+    ]);
+    // Without a job or an earlier backup there is no storage to send it to.
+    expect((await may.plan("proxmox.backup-now", { vmid: 611 })).statusCode).toBe(422);
+    expect((await may.plan("proxmox.backup-now", { vmid: 999 })).statusCode).toBe(404);
+    const busy = await setup({ guests, backingUp: [{ upid: "UPID:1", id: "610", starttime: 1 }] });
+    seed(busy.db);
+    expect((await busy.plan("proxmox.backup-now", { vmid: 610 })).statusCode).toBe(409);
+    const mayNot = await setup({ guests, permissions: { "Datastore.Audit": 1 } });
+    seed(mayNot.db);
+    const refused = await mayNot.plan("proxmox.backup-now", { vmid: 610 });
+    expect(refused.statusCode).toBe(409);
+    expect(refused.body).toContain("PVEDatastoreUser on /storage/backup-nas");
   });
 
   it("keeps members that joined the backup job while a container was being installed", async () => {

@@ -22,11 +22,23 @@ These come first where they differ from the older principles below.
 - **Home fixes what it can.** When one action solves an item, its row has the button. A tap asks one question with what will happen and
   its warnings, a second starts it, and the row shows how it goes. `apps/web/src/fixRow.tsx` lists these items.
 - **One problem, one button.** When a single action solves it, the other ways move under a fold.
+- **A problem opens at the problem.** Its link carries the item (`/cluster?pod=…`, `/dev?repo=…`, `/storage?disk=…`), and the page marks
+  that row and scrolls to it (`useLinkedRow`). On a page, what is broken stands first.
+- **A name is a link.** A machine, project or container that has a page opens it wherever it is named (`links.tsx`). A name without
+  a page stays plain text.
+- **One problem, one look.** Red and ■ is what Home calls urgent, amber and ▲ what needs a look, on every page. Waiting in a queue is
+  neither. A kind of thing never has a check mark as its icon.
 - **Numbers agree.** A count on Home is the count on the page it opens.
 - **Judge a page with real data.** Demo data hid that Home listed 110 items.
 - **A thing has a page.** Everything about one container (state, updates, backup, who can open it, notices, actions) is on
   `/homelab/guests/:vmid`, and what could not be checked says so instead of looking fine. Everything about one project (loose
   ends, agents, jobs, CI, where it is checked out, cost) is on `/projects?host=&path=`, which every link to a project opens.
+- **A machine's page answers three questions first** (`/hosts/:id`): is it all right (its rows from Home, with what to do about them),
+  what is it doing, what lives on it. Its numbers over time and everything it reports come after.
+- **A row that opens something opens anywhere you tap it,** and has a chevron (`.row-open`). Links and buttons inside it keep their own
+  target. A number at the top of a page opens what it counts, and has a chevron too.
+- **Colour says how it is doing.** Red, orange, amber and green are never used for *which* machine it is.
+- **The demo must hold together and can be used.** What one page says holds on the next (`demo.test.ts`), and its buttons run in practice mode.
 - **A project is its remote.** Its page covers the worktrees and the clones on other machines with the same git remote. Agent
   jobs report only a name: one that two repositories on a machine share is left out, and the page says so.
 - **Search goes anywhere** (`⌘K`, `/`, or the button): containers, machines, projects, sites, pages and common tasks.
@@ -47,7 +59,7 @@ These come first where they differ from the older principles below.
 3. **Attention is a compact list, not cards.** One line per item: small category icon, short
    sentence (`vega / · 12 GiB free`), chevron. Count in the header corner. Severity by icon colour,
    no badge pills. It sits beside the hero visual on desktop, under it on mobile.
-4. **Entity identity.** Every host (and forge, integration) gets a stable colour + glyph
+4. **Entity identity.** Every host (and forge, integration) gets a stable colour (blue, violet, orchid or cyan, `--id1` to `--id4`) + glyph
    (deterministic from its name, user-overridable later). The same colour is used in every chart,
    bar, ribbon and list, so you recognise `vega` everywhere without reading.
 5. **Rows over cards for collections.** Services/integrations as table rows: name (+ external
@@ -64,14 +76,15 @@ These come first where they differ from the older principles below.
 
 | Page | KPIs | Hero visual | Secondary |
 |---|---|---|---|
-| Home | Tiles beside the list: machines, containers, fullest disk, internet, cluster, agent jobs, CI, uncommitted work | The attention list under a one-sentence headline | Fix with agent; recent work |
+| Home | Tiles beside the list: machines, containers, fullest disk, internet, cluster, agent jobs. What has a row in the list when something is up has no tile | The attention list under a one-sentence headline | Fix with agent; recent work |
 | Agent queue | Running · Queued · Failed 24 h · Hosts busy (Running, Queued and Hosts busy count command jobs only, not leases; lane headers show slot use) | **Flow ribbons: project queues (left) → hosts (right)**, ribbons coloured by host, line style = state (running/waiting) | Host list with `2 / 2 busy`, peak memory |
 | Storage | None: the total heads the bar | One stacked bar of all capacity coloured by host, then **per-host horizontal bars** with 25/50/75 gridlines, `used %`, `free`; tabs `All · Low space n`; sort | Proxmox storages, NAS |
-| Machines | None | Machine rows with CPU, memory and GPU bars | Last hour per machine (CPU, memory, network); machines without the daemon; detail page as before |
+| Machines | None | Machine rows with CPU, memory and GPU bars | Last hour per machine (CPU, memory, network); machines without the daemon |
+| A machine | CPU, memory, fullest disk | What needs you there | What runs, what lives there, charts, disks, processes, details |
 | Projects | Dirty · Unpushed · No remote · Stale · Untracked | Activity strip: last-commit recency per project as a dot timeline (x = days ago), coloured by host | Project rows with branch, ahead/behind glyph (↑3 ↓1), modified count chip |
 | Dev / Threads | Threads 24 h (in N projects) · Failing CI · Queued CI (oldest) · Open PRs | Stacked bars per day by source (T3 / Claude / Codex); range tabs Today · 7d · 30d · 90d | Triad lists **Projects / Hosts / Sources** each row: name, mini sparkline, count, share % |
 | Homelab | None: counts sit on the section strip | The list each section is about | Container page with checks, details and 24 h charts |
-| Cluster | Nodes ready (segment meter) · Pods · Restarts 24 h · Throttled Pis | Node tiles in a rack-like grid (CPU/mem/temp meters per Pi) | Not-ready workloads, events |
+| Cluster | Nodes ready (segment meter) · Pods · Restarts 24 h · Throttled Pis | Pods that are not ready, with why and their logs | One table of nodes, updates, all pods, events |
 | Skills | Total · Unique · Duplicates | Bar per ecosystem (claude / agents / codex / plugin) | Searchable rows, duplicate groups |
 
 Empty/not-configured states keep the layout: KPI shows `—`, glyph greyed, one line
@@ -82,6 +95,8 @@ Empty/not-configured states keep the layout: KPI shows `—`, glyph greyed, one 
 Colour is never the only channel: glyph + label accompany host colours; meters have text
 equivalents (`aria-label="13 of 13 hosts reporting"`); charts have a visually hidden table or
 summary; contrast AA for text on the dark canvas; reduced motion disables ribbon animation.
+
+Text is sized in `rem`, so it follows the reader's own setting: 13 px for small print, 15 px for the rest, 16 px for status marks.
 
 Touch targets: a control that sets its own `min-height` writes it as `max(<size>, var(--target))`.
 `--target` is 44 px on touch screens and 0 elsewhere, so desktop keeps the component's size. The

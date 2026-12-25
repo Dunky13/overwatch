@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { z } from "zod";
 import type { ThreadList } from "@overwatch/protocol";
 import { relTime, plural } from "../format.ts";
+import { HostLink, ProjectLink } from "../links.tsx";
 import { projectName } from "../threadStats.ts";
 import { Empty, Section } from "../ui.tsx";
 
@@ -173,7 +174,10 @@ export function AgentTimeline({ timelines, now = Date.now() }: { timelines: Time
                           {title}
                         </span>
                         <span className="muted small">
-                          {projectName(l.project)} · {l.hostName}
+                          <ProjectLink hostId={l.hostId} project={l.project}>
+                            {projectName(l.project)}
+                          </ProjectLink>{" "}
+                          · <HostLink name={l.hostName}>{l.hostName}</HostLink>
                           {l.fork ? " · fork" : ""}
                         </span>
                       </div>

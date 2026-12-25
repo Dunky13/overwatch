@@ -172,7 +172,7 @@ describe("queue page", () => {
     expect(within(kpis).getByText("Failed 24 h").closest("li")).toHaveTextContent(/Failed 24 h\s*0/);
   });
 
-  it("labels lane-row leases, ignores held leases and paused jobs in Running and Hosts busy", async () => {
+  it("labels lane-row leases, ignores held leases and paused jobs in Running and Machines busy", async () => {
     const paused = { ...job(21, "paused build"), state: "paused", exitCode: null, finishedAt: null, lane: "default" };
     renderQueue({
       jobs: [paused, { ...lease(1, "held"), project: "" }, lease(2, "queued", 1), lease(3, "held", undefined, "h2")],
@@ -183,7 +183,7 @@ describe("queue page", () => {
     );
     // Neither the paused command nor the held leases count as running or make a host busy.
     expect(screen.getByLabelText("0 of 1 jobs running")).toBeInTheDocument();
-    expect(screen.getByLabelText("0 of 2 hosts busy")).toBeInTheDocument();
+    expect(screen.getByLabelText("0 of 2 machines busy")).toBeInTheDocument();
     expect(screen.getByText("agent jobs waiting")).toBeInTheDocument();
   });
 
@@ -219,7 +219,7 @@ describe("queue page", () => {
   it("asks for a newer overwatchd when the daemon does not report canMove", async () => {
     const { canMove: _unused, ...old } = lane("h1");
     renderQueue({ jobs: three, lanes: [old] });
-    expect(await screen.findByText("Update overwatchd on this host to reorder.")).toBeInTheDocument();
+    expect(await screen.findByText("Update overwatchd on this machine to reorder.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reorder" })).toBeDisabled();
   });
 });

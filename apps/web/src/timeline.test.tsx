@@ -1,6 +1,15 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { fireEvent, render as mount, screen } from "@testing-library/react";
+import type { ReactElement } from "react";
+import { MemoryRouter } from "react-router";
 import { AgentTimeline, lanesIn, ticksFor } from "./pages/AgentTimeline.tsx";
 
+const render = (ui: ReactElement) =>
+  mount(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>{ui}</MemoryRouter>
+    </QueryClientProvider>,
+  );
 const now = Date.parse("2026-12-18T12:00:00Z");
 const ago = (h: number) => new Date(now - h * 3_600_000).toISOString();
 const span = (startH: number, endH: number, status: "completed" | "running" | "failed" | "stopped" = "completed") => ({

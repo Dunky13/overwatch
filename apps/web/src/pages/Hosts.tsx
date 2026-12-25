@@ -1,25 +1,45 @@
 import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router";
 import type { z } from "zod";
-import { repoPath, type AgentConfigView, type HostDetail, type HostSummary } from "@overwatch/protocol";
-import { HostMark, HostName, identity } from "../identity.tsx";
+import {
+  jobWaiting,
+  repoPath,
+  type AgentConfigView,
+  type AttentionItem,
+  type GoingOn,
+  type HostDetail,
+  type HostSummary,
+} from "@overwatch/protocol";
+import { HostName, identity } from "../identity.tsx";
 import { Icon } from "../icons.tsx";
 import { Kpi, KpiRow, Ring } from "../kpi.tsx";
 import { MetricChart, UNIT_FORMAT } from "../metricChart.tsx";
 import { seriesUnit } from "../series.ts";
-import { bytes, percent, piThrottleFlags, ratioPercent, relTime, uptime } from "../format.ts";
-import { useHomelab, useHost, useHosts, usePatchHost, useUpdateHost } from "../queries.ts";
-import { useProxmoxData } from "../integrations.ts";
+import { bytes, percent, piThrottleFlags, plural, ratioPercent, relTime, uptime } from "../format.ts";
+import { GoingOnSections } from "../goingOn.tsx";
+import {
+  useHomelab,
+  useHost,
+  useHosts,
+  useOverview,
+  usePatchHost,
+  useUpdateHost,
+  useWhatsGoingOn,
+} from "../queries.ts";
+import { shortName, useK3sData, useProxmoxData } from "../integrations.ts";
+import { HostLink } from "../links.tsx";
+import { NotChecked } from "./HomelabGuest.tsx";
 import { Findings } from "./HomelabSecurity.tsx";
+import { Attention, headline, together } from "./Overview.tsx";
 import { DiscoveredStrip, NotMonitored, ROLES, RoleChips } from "../onboarding.tsx";
 import { errorMessage } from "../api.ts";
 import { useToast } from "../toast.tsx";
-import { Async, Badge, Empty, JsonTree, Meter, PageHeader, Section, Sparkline, Time } from "../ui.tsx";
+import { Async, Badge, Empty, JsonTree, Loading, Meter, PageHeader, Section, Sparkline, Time } from "../ui.tsx";
 import { HOUR, RANGES, useHostSeries } from "../useSeries.ts";
 
 /** One word for a machine, and its row style. "Not responding" is trouble; "Off" was done on purpose. */
 export const hostState = (h: Pick<HostSummary, "online" | "asleep">): [word: string, style: string] =>
-  h.online ? ["On", "ok"] : h.asleep ? ["Off", "not-configured"] : ["Not responding", "error"];
+  h.online ? ["On", "ok"] : h.asleep ? ["Off", "not-configured"] : ["Not responding", "warn"];
 
 export const HostStatus = ({ h }: { h: Pick<HostSummary, "online" | "asleep" | "lastSeenAt"> }) =>
   h.online ? (
@@ -27,11 +47,14 @@ export const HostStatus = ({ h }: { h: Pick<HostSummary, "online" | "asleep" | "
   ) : h.asleep ? (
     <Badge tone="muted">Off on purpose, since {relTime(h.lastSeenAt)}</Badge>
   ) : (
-    <Badge tone="bad">Not responding since {relTime(h.lastSeenAt)}</Badge>
+    <Badge tone="warn">Not responding since {relTime(h.lastSeenAt)}</Badge>
   );
 
-const kindOf = (h: HostSummary) =>
-  h.info?.os === "macos" ? "Mac" : h.roles.includes("pve") ? "Proxmox server" : (h.info?.model ?? h.roles.join(", "));
+const kindOf = (h: HostSummary) => {
+  const kind =
+    h.info?.os === "macos" ? "Mac" : h.roles.includes("pve") ? "Proxmox server" : (h.info?.model ?? h.roles.join(", "));
+  return kind ? kind.charAt(0).toUpperCase() + kind.slice(1) : "Machine";
+};
 
 // Updates switched off in daemon.toml: asking does nothing.
 const updatesOff = (h: HostSummary) => h.info?.autoUpdate === false;
@@ -70,7 +93,7 @@ function UpdateNow({ hosts, children }: { hosts: HostSummary[]; children: string
   );
 }
 
-export function DaemonVersion({ h }: { h: HostSummary }) {
+export function DaemonVersion({ h, button = true }: { h: HostSummary; button?: boolean }) {
   return (
     <>
       <span className="mono small">{h.daemonVersion ? `v${h.daemonVersion}` : "unknown"}</span>
@@ -82,7 +105,7 @@ export function DaemonVersion({ h }: { h: HostSummary }) {
       {h.outdated && !h.online && !updatesOff(h) ? (
         <span className="muted small">Updates when it is back on</span>
       ) : null}
-      <UpdateNow hosts={[h]}>Update now</UpdateNow>
+      {button ? <UpdateNow hosts={[h]}>Update now</UpdateNow> : null}
     </>
   );
 }
@@ -130,27 +153,15 @@ export function OldDaemons({ hosts }: { hosts: HostSummary[] }) {
   );
 }
 
-// What the machine's own security checks found.
-function HostNotices({ id }: { id: string }) {
-  const found = useHomelab().data?.findings.filter((f) => f.host?.id === id && !f.acknowledged) ?? [];
-  if (found.length === 0) return null;
-  return (
-    <Section title={`Security notices (${found.length})`}>
-      <Findings list={found} by="check" />
-    </Section>
-  );
-}
-
 type PveGuest = NonNullable<ReturnType<typeof useProxmoxData>["data"]>["guests"][number];
-const short = (s: string) => s.trim().toLowerCase().split(".")[0] ?? "";
 
 // Containers and VMs, folded under the node they run on. They are monitored through the Proxmox integration.
-export function GuestRows({ guests }: { guests: PveGuest[] }) {
+export function GuestRows({ guests, open = false }: { guests: PveGuest[]; open?: boolean }) {
   if (guests.length === 0) return null;
   const running = guests.filter((g) => g.status === "running").length;
   return (
     <li className="row-guests">
-      <details>
+      <details open={open}>
         <summary className="small">
           {guests.length} {guests.length === 1 ? "container or VM" : "containers and VMs"}
           <span className="muted">{`· ${running} running`}</span>
@@ -264,19 +275,19 @@ export function HostsPage() {
     <>
       <PageHeader title="Machines" {...(q.data ? { lede: machineSummary(q.data.hosts) } : {})} />
       <DiscoveredStrip />
-      <Async q={q} label="Loading hosts">
+      <Async q={q} label="Loading machines">
         {({ hosts: list }) => {
           const guests = (pve.data?.guests ?? []).filter((g) => !g.template);
           // Each Proxmox node belongs to the first host whose name or hostname matches it.
           const nodeHost = new Map<string, string>();
           for (const h of list)
-            for (const n of [short(h.name), short(h.info?.hostname ?? "")])
+            for (const n of [shortName(h.name), shortName(h.info?.hostname ?? "")])
               if (n && !nodeHost.has(n)) nodeHost.set(n, h.id);
-          const guestsOf = (hostId: string) => guests.filter((g) => nodeHost.get(short(g.node)) === hostId);
+          const guestsOf = (hostId: string) => guests.filter((g) => nodeHost.get(shortName(g.node)) === hostId);
           const asleep = list.filter((h) => h.asleep);
           // Trouble first.
           const awake = list.filter((h) => !h.asleep).toSorted((a, b) => Number(a.online) - Number(b.online));
-          const orphanNodes = [...new Set(guests.map((g) => g.node))].filter((n) => !nodeHost.has(short(n)));
+          const orphanNodes = [...new Set(guests.map((g) => g.node))].filter((n) => !nodeHost.has(shortName(n)));
           return list.length === 0 ? (
             <Empty title="No machines yet">
               Add one under <Link to="/settings">Settings</Link>.
@@ -329,7 +340,8 @@ export function HostsPage() {
                       </Link>
                       {h.outdated || h.updateRequested || h.piThrottled ? (
                         <span className="row-extra">
-                          {h.outdated || h.updateRequested ? <DaemonVersion h={h} /> : null}
+                          {/* The notice above the list has the button. */}
+                          {h.outdated || h.updateRequested ? <DaemonVersion h={h} button={false} /> : null}
                           {h.piThrottled ? <Badge tone="warn">Slowed down by power or heat</Badge> : null}
                         </span>
                       ) : null}
@@ -401,8 +413,6 @@ export function MeterCell({
   value,
   label,
   extra,
-  warnAt,
-  badAt,
   peak,
 }: {
   /** Shown before the percentage so a row of bars says which is which ("CPU", "Mem"). */
@@ -410,15 +420,13 @@ export function MeterCell({
   value: number;
   label: string;
   extra?: string;
-  warnAt?: number;
-  badAt?: number;
   /** 24 h peak, drawn as a tick on the bar and named in the tooltip. */
   peak?: number | null;
 }) {
   const peakNote = peak != null ? `24 h peak ${percent(peak)}` : undefined;
   return (
     <div className="meter-cell" title={[extra, peakNote].filter(Boolean).join(" · ") || undefined}>
-      <Meter value={value} label={label} peak={peak} {...(warnAt ? { warnAt } : {})} {...(badAt ? { badAt } : {})} />
+      <Meter value={value} label={label} peak={peak} />
       <span className="mono small">
         {name ? <span className="muted">{name} </span> : null}
         {percent(value)}
@@ -445,7 +453,7 @@ export function AgentConfigTable({ view }: { view: AgentConfigView }) {
   return (
     <>
       {view.rows.length === 0 ? (
-        <Empty title="No files found">None of the configured paths exist on this host.</Empty>
+        <Empty title="No files found">None of the configured paths exist on this machine.</Empty>
       ) : (
         <table className="rtable">
           <thead>
@@ -489,24 +497,27 @@ export function AgentConfigTable({ view }: { view: AgentConfigView }) {
 
 const isOk = <T extends { ok: boolean }>(d: T | null): d is Extract<T, { ok: true }> => d?.ok === true;
 
-// Renders a daemon section: absent = collector off, ok:false = collector failed (show why).
+// Renders a daemon section: absent = collector off (left out), ok:false = collector failed (show why).
 function Collector<T extends { ok: boolean }>({
   title,
+  id,
   data,
   children,
 }: {
   title: string;
+  id?: string;
   data: T | null;
   children: (ok: Extract<T, { ok: true }>) => React.ReactNode;
 }) {
-  if (isOk(data)) return <Section title={title}>{children(data)}</Section>;
+  // Switched off, or its tool is not on this machine: nothing to say.
+  if (data === null) return null;
   return (
-    <Section title={title}>
-      {data === null ? (
-        <Empty title="Not reported">This collector is disabled or its tool is not installed on this host.</Empty>
+    <Section title={title} id={id}>
+      {isOk(data) ? (
+        children(data)
       ) : (
-        <p className="banner banner-bad" role="alert">
-          Collector failed: {"error" in data && typeof data.error === "string" ? data.error : "unknown error"}
+        <p className="banner banner-warn" role="note">
+          Could not be read: {"error" in data && typeof data.error === "string" ? data.error : "unknown error"}
         </p>
       )}
     </Section>
@@ -544,7 +555,7 @@ function HostSettings({ host }: { host: HostSummary }) {
           disabled={!isPve}
           onChange={(e) => setExecutor(e.target.checked)}
         />
-        Executor (runs install jobs){isPve ? "" : ", only for hosts with the pve role"}
+        Executor (runs install jobs){isPve ? "" : ", only for machines with the pve role"}
       </label>
       <div className="btn-row">
         <button type="submit" className="btn btn-primary" disabled={!dirty || patch.isPending}>
@@ -555,368 +566,511 @@ function HostSettings({ host }: { host: HostSummary }) {
   );
 }
 
+/** Whether a Proxmox or cluster node of this name is this machine. */
+const isNode = (h: HostSummary, node: string) =>
+  [h.name, h.info?.hostname ?? ""].some((n) => n !== "" && shortName(n) === shortName(node));
+
+// Items about a node carry its name, not the machine: its Proxmox storage, its place in the cluster.
+const NODE_ITEM = /^(?:disk:pve|k3s-node|homelab:unchecked|backups-run-failed):([^:]+)/;
+
+/** Everything on Home that is about this machine. */
+export const aboutHost = (items: AttentionItem[], h: HostSummary): AttentionItem[] =>
+  items.filter((it) => {
+    const node = NODE_ITEM.exec(it.id)?.[1];
+    return it.host?.id === h.id || it.hosts?.includes(h.id) || (node !== undefined && isNode(h, node));
+  });
+
+type Detail = z.infer<typeof HostDetail>;
+
+const has = (n: number, what: string) => (n > 0 ? `, ${n} ${what}` : "");
+
+/** What is on it, each opening its own list. */
+function LivesHere({ d }: { d: Detail }) {
+  const h = d.host;
+  const guests = (useProxmoxData().data?.guests ?? []).filter((g) => !g.template && isNode(h, g.node));
+  const node = useK3sData().data?.nodes.find((n) => isNode(h, n.name));
+  const docker = d.containers?.ok ? d.containers.containers : [];
+  const projects = d.projects?.ok ? d.projects.projects : [];
+  const changed = projects.filter((p) => p.git && p.git.staged + p.git.modified + p.git.untracked > 0);
+  const jobs = d.agentQueue?.ok ? d.agentQueue.jobs.filter((j) => j.kind !== "lease") : [];
+  const skills = d.skills?.ok ? d.skills.skills.length : 0;
+  const only = `?${new URLSearchParams({ host: h.id })}`;
+  const facts: [label: string, value: string, to: string][] = [
+    [
+      "Docker containers",
+      docker.length ? `${docker.length}${has(docker.filter((c) => c.state !== "running").length, "stopped")}` : "",
+      "#docker",
+    ],
+    [
+      "Cluster",
+      node ? plural(node.podCount, "pod") : "",
+      `/cluster?${new URLSearchParams({ node: node?.name ?? "" })}`,
+    ],
+    [
+      "Projects",
+      projects.length
+        ? `${new Set(projects.map(repoPath)).size}${has(new Set(changed.map(repoPath)).size, "with uncommitted work")}`
+        : "",
+      `/projects${only}`,
+    ],
+    [
+      "Agent jobs",
+      jobs.length
+        ? `${jobs.length}${has(jobs.filter((j) => j.state === "running").length, "running")}${has(jobs.filter(jobWaiting).length, "waiting")}`
+        : "",
+      `/queue${only}`,
+    ],
+    ["Skills", skills ? String(skills) : "", `/skills${only}`],
+  ];
+  const shown = facts.filter(([, value]) => value !== "");
+  if (shown.length === 0 && guests.length === 0) return null;
+  return (
+    <Section title="What lives here">
+      {shown.length > 0 ? (
+        <dl className="facts">
+          {shown.map(([label, value, to]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>
+                {to.startsWith("#") ? (
+                  <a className="name-link" href={to}>
+                    {value}
+                  </a>
+                ) : (
+                  <Link className="name-link" to={to}>
+                    {value}
+                  </Link>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      ) : null}
+      {guests.length > 0 ? (
+        <ul className="rows">
+          <GuestRows guests={guests} open={guests.length <= 8} />
+        </ul>
+      ) : null}
+    </Section>
+  );
+}
+
+function Charts({ d }: { d: Detail }) {
+  const h = d.host;
+  const [range, setRange] = useState<(typeof RANGES)[number]["id"]>("24h");
+  const rangeMs = RANGES.find((r) => r.id === range)?.ms ?? 0;
+  const chart = (series: string) => (
+    <MetricChart key={series} color={identity(h.name).color} series={series} host={h.id} rangeMs={rangeMs} />
+  );
+  const temps = d.system?.ok && d.system.gpus?.some((g) => g.tempC !== null);
+  return (
+    <Section
+      title="History"
+      aside={
+        <div className="seg" role="group" aria-label="Time range">
+          {RANGES.slice(0, 4).map((r) => (
+            <button key={r.id} type="button" aria-pressed={range === r.id} onClick={() => setRange(r.id)}>
+              {r.label}
+            </button>
+          ))}
+        </div>
+      }
+    >
+      <div className="chart-grid-2">
+        {["host.cpu", "host.mem"].map(chart)}
+        {h.gpuPercent !== null ? chart("host.gpu") : null}
+        {h.gpuMemPercent !== null ? chart("host.gpu.mem") : null}
+      </div>
+      <details className="drill">
+        <summary>Load, network and temperature</summary>
+        <div className="chart-grid-2">
+          {["host.load1", "host.net.rx", "host.net.tx", "host.temp.max"].map(chart)}
+          {temps ? chart("host.gpu.temp") : null}
+        </div>
+      </details>
+    </Section>
+  );
+}
+
+/** Is it all right, what is it doing, what lives on it. Then its numbers over time, and everything it reports. */
+function MachineDetail({ d }: { d: Detail }) {
+  const h = d.host;
+  const overview = useOverview();
+  const now = useWhatsGoingOn();
+  const lab = useHomelab();
+  const found = lab.data?.findings.filter((f) => f.host?.id === h.id && !f.acknowledged) ?? [];
+  // Together, so "all good" never stands above something still loading.
+  if (overview.isPending || now.isPending || lab.isPending) return <Loading label="Loading machine" />;
+  const sys = d.system?.ok ? d.system : null;
+  const attention = aboutHost(overview.data?.attention ?? [], h);
+  const mine = (list: GoingOn[] | undefined) =>
+    (list ?? [])
+      .filter((i) => (i.kind === "thread" || i.kind === "job") && i.where === h.name)
+      // The page already names the machine.
+      .map((i) => ({ ...i, where: "" }));
+  const jobs = d.agentQueue?.ok ? d.agentQueue.jobs : [];
+  const doing = {
+    running: mine(now.data?.running),
+    ended: mine(now.data?.ended),
+    waiting: jobs.filter((j) => j.kind !== "lease" && jobWaiting(j)).length,
+  };
+  const unread = Object.entries({
+    "its disks and load": d.system,
+    "its projects": d.projects,
+    "its agent queue": d.agentQueue,
+    "its agent threads": d.llmThreads,
+    "its skills": d.skills,
+    "its agent config": d.agentConfig,
+  }).flatMap(([what, part]) => (part && !part.ok ? `Could not be read: ${what}.` : []));
+  const failed = [
+    overview.isError ? "What needs attention could not be loaded." : null,
+    now.isError ? "What is running could not be loaded." : null,
+    lab.isError ? "Security notices could not be loaded." : null,
+    ...unread,
+  ].filter((x) => x !== null);
+  // "All good" only when everything was looked at, and nothing else on this page says otherwise.
+  const said = attention.some((i) => i.severity !== "info")
+    ? ` ${headline(together(attention, h.id))}.`
+    : found.length > 0
+      ? ` ${plural(found.length, "security notice")}.`
+      : h.online && failed.length === 0
+        ? ` ${headline(attention)}.`
+        : "";
+  const up = h.online && h.info ? `, on for ${uptime((Date.now() - Date.parse(h.info.bootTime)) / 1000)}` : "";
+  const full = h.diskMaxPercent ?? 0;
+  const diskTone = full > 95 ? "bad" : full > 85 ? "warn" : "ok";
+  const act = (it: AttentionItem) =>
+    it.kind === "daemon-outdated" ? (
+      <OldDaemon id={h.id} />
+    ) : it.kind === "config-drift" && d.agentConfigView ? (
+      <a className="btn" href="#agent-config">
+        Compare
+      </a>
+    ) : null;
+  return (
+    <>
+      <p className="crumbs">
+        <Link to="/hosts">Machines</Link>
+      </p>
+      <PageHeader title={h.name} lede={`${kindOf(h)}${up}.${said}`}>
+        <HostStatus h={h} />
+      </PageHeader>
+      <NotChecked what={failed} />
+      {h.online ? null : <p className="muted small">This is what it last reported, {relTime(h.lastSeenAt)}.</p>}
+      {attention.length > 0 ? (
+        <Attention
+          items={attention}
+          own={{ page: `/hosts/${h.id}`, host: h.id, act }}
+          silent={h.online ? new Set() : new Set([h.id])}
+        />
+      ) : null}
+      {found.length > 0 ? (
+        <Section title={`Security notices (${found.length})`}>
+          <Findings list={found} by="check" />
+        </Section>
+      ) : null}
+      {h.online ? (
+        <KpiRow label="Right now">
+          <Kpi
+            icon="gauge"
+            label="CPU"
+            value={h.cpuPercent === null ? "—" : percent(h.cpuPercent)}
+            to={sys ? "#processes" : undefined}
+            glyph={<Ring fraction={(h.cpuPercent ?? 0) / 100} label="CPU" />}
+          />
+          <Kpi
+            icon="chip"
+            label="Memory"
+            value={h.memUsedBytes === null ? "—" : bytes(h.memUsedBytes)}
+            caption={h.memTotalBytes ? `of ${bytes(h.memTotalBytes)}` : undefined}
+            to={sys ? "#processes" : undefined}
+            glyph={<Ring fraction={ratioPercent(h.memUsedBytes ?? 0, h.memTotalBytes ?? 0) / 100} label="Memory" />}
+          />
+          <Kpi
+            icon="disk"
+            label="Fullest disk"
+            value={h.diskMaxPercent === null ? "—" : percent(h.diskMaxPercent)}
+            caption={h.diskMaxMount ?? undefined}
+            tone={diskTone === "ok" ? undefined : diskTone}
+            to={d.system ? "#disks" : undefined}
+            glyph={<Ring fraction={(h.diskMaxPercent ?? 0) / 100} tone={diskTone} label="Fullest disk" />}
+          />
+        </KpiRow>
+      ) : null}
+      {doing.running.length + doing.waiting + doing.ended.length > 0 ? (
+        <GoingOnSections {...doing} queue={`/queue?${new URLSearchParams({ host: h.id })}`} />
+      ) : null}
+      <LivesHere d={d} />
+      <Charts d={d} />
+      <Collector title="Disks" id="disks" data={d.system}>
+        {(s) => (
+          <table className="rtable">
+            <thead>
+              <tr>
+                <th scope="col">Mount</th>
+                <th scope="col">Filesystem</th>
+                <th scope="col">Used</th>
+                <th scope="col">Size</th>
+              </tr>
+            </thead>
+            <tbody>
+              {s.disks.map((disk) => (
+                <tr key={disk.mount}>
+                  <th scope="row" data-label="Mount" className="mono">
+                    {disk.mount}
+                  </th>
+                  <td data-label="Filesystem">{disk.fs}</td>
+                  <td data-label="Used">
+                    <MeterCell
+                      value={ratioPercent(disk.usedBytes, disk.totalBytes)}
+                      label={`${disk.mount} used`}
+                      extra={bytes(disk.usedBytes)}
+                    />
+                  </td>
+                  <td data-label="Size">
+                    {bytes(disk.usedBytes)} of {bytes(disk.totalBytes)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </Collector>
+      {sys ? (
+        <>
+          <Section title="Top processes" id="processes">
+            <table className="rtable">
+              <thead>
+                <tr>
+                  <th scope="col">Process</th>
+                  <th scope="col">PID</th>
+                  <th scope="col">CPU</th>
+                  <th scope="col">Memory</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sys.topProcesses.map((p) => (
+                  <tr key={p.pid}>
+                    <th scope="row" data-label="Process">
+                      {p.name}
+                    </th>
+                    <td data-label="PID" className="mono">
+                      {p.pid}
+                    </td>
+                    <td data-label="CPU" className="mono">
+                      {percent(p.cpuPercent, 1)}
+                    </td>
+                    <td data-label="Memory" className="mono">
+                      {bytes(p.memBytes)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Section>
+          {sys.gpuError ? (
+            <p className="muted small" role="note">
+              GPU readings failed: {sys.gpuError}
+            </p>
+          ) : null}
+          {sys.gpus && sys.gpus.length > 0 ? (
+            <Section title="GPUs">
+              <ul className="bars">
+                {sys.gpus.map((g) => (
+                  <li key={g.index}>
+                    <span>
+                      {g.name}
+                      {g.tempC !== null ? <span className="muted small"> {g.tempC.toFixed(0)} °C</span> : null}
+                    </span>
+                    {g.utilPercent !== null ? (
+                      <Meter value={g.utilPercent} label={`${g.name} utilisation`} />
+                    ) : (
+                      <span className="muted small">utilisation n/a</span>
+                    )}
+                    <span className="mono small">
+                      {g.utilPercent !== null ? percent(g.utilPercent) : "n/a"}
+                      {g.memUsedBytes !== null ? (
+                        <span className="muted">
+                          {" "}
+                          · {bytes(g.memUsedBytes)}
+                          {g.memTotalBytes ? ` / ${bytes(g.memTotalBytes)}` : " in use"}
+                        </span>
+                      ) : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </Section>
+          ) : null}
+        </>
+      ) : null}
+      <Collector title="Docker containers" id="docker" data={d.containers}>
+        {(c) =>
+          c.containers.length === 0 ? (
+            <Empty title={`No containers on ${c.engine}`} />
+          ) : (
+            <table className="rtable">
+              <thead>
+                <tr>
+                  <th scope="col">Name</th>
+                  <th scope="col">Image</th>
+                  <th scope="col">State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {c.containers.map((x) => (
+                  <tr key={x.id}>
+                    <th scope="row" data-label="Name">
+                      {x.name}
+                    </th>
+                    <td data-label="Image" className="mono small">
+                      {x.image}
+                    </td>
+                    <td data-label="State">
+                      <Badge tone={x.state === "running" ? "ok" : "muted"}>{x.status}</Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )
+        }
+      </Collector>
+      {d.agentConfigView ? (
+        <Section title="Agent config" id="agent-config">
+          <AgentConfigTable view={d.agentConfigView} />
+        </Section>
+      ) : null}
+      <Section title="Details">
+        <dl className="facts">
+          {h.info ? (
+            <>
+              <div>
+                <dt>System</dt>
+                <dd>
+                  {h.info.os === "macos" ? "macOS" : "Linux"} {h.info.osVersion}
+                </dd>
+              </div>
+              <div>
+                <dt>Kernel</dt>
+                <dd>{h.info.kernel}</dd>
+              </div>
+              <div>
+                <dt>Hardware</dt>
+                <dd>
+                  {h.info.model ?? h.info.arch}, {h.info.cpuCount} cores, {bytes(h.info.memTotalBytes)}
+                </dd>
+              </div>
+            </>
+          ) : null}
+          <div>
+            <dt>Overwatch daemon</dt>
+            <dd className="row-extra">
+              <DaemonVersion h={h} button={false} />
+            </dd>
+          </div>
+        </dl>
+      </Section>
+      <details className="drill">
+        <summary>Everything else it reports</summary>
+        {h.piThrottled ? (
+          <p className="muted small">
+            Raspberry Pi throttling: {piThrottleFlags(h.piThrottled).join(", ") || "flags set"} (0x
+            {h.piThrottled.toString(16)}).
+          </p>
+        ) : null}
+        {sys ? (
+          <>
+            {sys.temperaturesC.length > 0 ? (
+              <Section title="Temperatures">
+                <ul className="inline-list">
+                  {sys.temperaturesC.map((t) => (
+                    <li key={t.label}>
+                      <span className="chip">
+                        {t.label} <strong>{t.celsius.toFixed(0)} °C</strong>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </Section>
+            ) : null}
+          </>
+        ) : null}
+        <Collector title="Tailscale" data={d.tailscale}>
+          {(t) => (
+            <>
+              <p>
+                <Badge tone={t.self.online ? "ok" : "bad"}>{t.backendState}</Badge>{" "}
+                <span className="mono small">
+                  {t.self.hostname} {t.self.ips.join(", ")}
+                </span>
+              </p>
+              <table className="rtable">
+                <thead>
+                  <tr>
+                    <th scope="col">Peer</th>
+                    <th scope="col">OS</th>
+                    <th scope="col">Address</th>
+                    <th scope="col">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {t.peers.map((p) => (
+                    <tr key={p.hostname}>
+                      <th scope="row" data-label="Peer">
+                        <HostLink name={p.hostname}>{p.hostname}</HostLink>
+                        {p.exitNode ? <span className="chip">exit node</span> : null}
+                      </th>
+                      <td data-label="OS">{p.os}</td>
+                      <td data-label="Address" className="mono small">
+                        {p.ips[0]}
+                      </td>
+                      <td data-label="Status">
+                        {p.online ? (
+                          <Badge tone="ok">Online</Badge>
+                        ) : (
+                          <Badge tone="muted">
+                            Seen <Time iso={p.lastSeen} />
+                          </Badge>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </Collector>
+        {d.genericSections.length > 0 ? (
+          <Section
+            title="Other reported data"
+            aside={<span className="muted small">Collectors without a dedicated view yet</span>}
+          >
+            {d.genericSections.map((g) => (
+              <div key={g.name}>
+                <JsonTree name={g.name} value={g.data} />
+                <p className="muted small">
+                  Reported <Time iso={g.reportedAt} />
+                </p>
+              </div>
+            ))}
+          </Section>
+        ) : null}
+      </details>
+      <details className="drill">
+        <summary>Roles and executor</summary>
+        <HostSettings host={h} />
+      </details>
+    </>
+  );
+}
+
 export function HostDetailPage() {
   const { id = "" } = useParams();
   const q = useHost(id);
-  const [range, setRange] = useState<(typeof RANGES)[number]["id"]>("6h");
-  const rangeMs = RANGES.find((r) => r.id === range)?.ms ?? 0;
   return (
-    <Async q={q} label="Loading host">
-      {(d: z.infer<typeof HostDetail>) => {
-        const h = d.host;
-        const sys = d.system?.ok ? d.system : null;
-        return (
-          <>
-            <PageHeader title={h.name}>
-              <HostStatus h={h} />
-            </PageHeader>
-            <p className="crumbs">
-              <Link to="/hosts">All hosts</Link>
-              <span className="host-ident">
-                <HostMark name={h.name} size={16} /> {kindOf(h)}
-              </span>
-            </p>
-            <OldDaemons hosts={[h]} />
-            <HostNotices id={h.id} />
-            <KpiRow label="Host summary">
-              <Kpi
-                icon="gauge"
-                label="CPU"
-                value={h.cpuPercent === null ? "—" : percent(h.cpuPercent)}
-                glyph={<Ring fraction={(h.cpuPercent ?? 0) / 100} label="CPU" />}
-              />
-              <Kpi
-                icon="chip"
-                label="Memory"
-                value={h.memUsedBytes === null ? "—" : bytes(h.memUsedBytes)}
-                caption={h.memTotalBytes ? `of ${bytes(h.memTotalBytes)}` : undefined}
-                glyph={<Ring fraction={ratioPercent(h.memUsedBytes ?? 0, h.memTotalBytes ?? 0) / 100} label="Memory" />}
-              />
-              <Kpi
-                icon="disk"
-                label="Fullest disk"
-                value={h.diskMaxPercent === null ? "—" : percent(h.diskMaxPercent)}
-                tone={(h.diskMaxPercent ?? 0) >= 85 ? "warn" : undefined}
-                glyph={
-                  <Ring
-                    fraction={(h.diskMaxPercent ?? 0) / 100}
-                    tone={(h.diskMaxPercent ?? 0) >= 85 ? "warn" : "ok"}
-                    label="Fullest disk"
-                  />
-                }
-              />
-              <Kpi
-                icon="pulse"
-                label="Up for"
-                value={h.info ? uptime((Date.now() - Date.parse(h.info.bootTime)) / 1000) : "—"}
-                caption={`last report ${relTime(h.lastSeenAt)}`}
-              />
-            </KpiRow>
-            {h.info ? (
-              <details className="facts-details">
-                <summary>Host details</summary>
-                <dl className="facts">
-                  <div>
-                    <dt>System</dt>
-                    <dd>
-                      {h.info.os === "macos" ? "macOS" : "Linux"} {h.info.osVersion}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Kernel</dt>
-                    <dd>{h.info.kernel}</dd>
-                  </div>
-                  <div>
-                    <dt>Hardware</dt>
-                    <dd>
-                      {h.info.model ?? h.info.arch}, {h.info.cpuCount} cores, {bytes(h.info.memTotalBytes)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Daemon</dt>
-                    <dd>
-                      <DaemonVersion h={h} />
-                    </dd>
-                  </div>
-                </dl>
-              </details>
-            ) : null}
-            <details className="facts-details">
-              <summary>Roles and executor</summary>
-              <HostSettings host={h} />
-            </details>
-            {h.piThrottled ? (
-              <p className="banner banner-warn" role="alert">
-                Raspberry Pi throttling: {piThrottleFlags(h.piThrottled).join(", ") || "flags set"} (0x
-                {h.piThrottled.toString(16)}).
-              </p>
-            ) : null}
-            <Section
-              title="History"
-              aside={
-                <div className="seg" role="group" aria-label="Time range">
-                  {RANGES.slice(0, 4).map((r) => (
-                    <button key={r.id} type="button" aria-pressed={range === r.id} onClick={() => setRange(r.id)}>
-                      {r.label}
-                    </button>
-                  ))}
-                </div>
-              }
-            >
-              <div className="chart-grid-2">
-                <MetricChart color={identity(h.name).color} series="host.cpu" host={id} rangeMs={rangeMs} />
-                <MetricChart color={identity(h.name).color} series="host.mem" host={id} rangeMs={rangeMs} />
-                {h.gpuPercent !== null ? (
-                  <MetricChart color={identity(h.name).color} series="host.gpu" host={id} rangeMs={rangeMs} />
-                ) : null}
-                {h.gpuMemPercent !== null ? (
-                  <MetricChart color={identity(h.name).color} series="host.gpu.mem" host={id} rangeMs={rangeMs} />
-                ) : null}
-                {sys?.gpus?.some((g) => g.tempC !== null) ? (
-                  <MetricChart color={identity(h.name).color} series="host.gpu.temp" host={id} rangeMs={rangeMs} />
-                ) : null}
-                <MetricChart color={identity(h.name).color} series="host.load1" host={id} rangeMs={rangeMs} />
-                <MetricChart color={identity(h.name).color} series="host.net.rx" host={id} rangeMs={rangeMs} />
-                <MetricChart color={identity(h.name).color} series="host.net.tx" host={id} rangeMs={rangeMs} />
-                <MetricChart color={identity(h.name).color} series="host.temp.max" host={id} rangeMs={rangeMs} />
-              </div>
-            </Section>
-            <Collector title="Disks" data={d.system}>
-              {(s) => (
-                <table className="rtable">
-                  <thead>
-                    <tr>
-                      <th scope="col">Mount</th>
-                      <th scope="col">Filesystem</th>
-                      <th scope="col">Used</th>
-                      <th scope="col">Size</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {s.disks.map((disk) => (
-                      <tr key={disk.mount}>
-                        <th scope="row" data-label="Mount" className="mono">
-                          {disk.mount}
-                        </th>
-                        <td data-label="Filesystem">{disk.fs}</td>
-                        <td data-label="Used">
-                          <MeterCell
-                            value={ratioPercent(disk.usedBytes, disk.totalBytes)}
-                            label={`${disk.mount} used`}
-                            warnAt={80}
-                            badAt={85}
-                            extra={bytes(disk.usedBytes)}
-                          />
-                        </td>
-                        <td data-label="Size">
-                          {bytes(disk.usedBytes)} of {bytes(disk.totalBytes)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </Collector>
-            {sys ? (
-              <>
-                {sys.gpuError ? (
-                  <p className="muted small" role="note">
-                    GPU readings failed: {sys.gpuError}
-                  </p>
-                ) : null}
-                {sys.gpus && sys.gpus.length > 0 ? (
-                  <Section title="GPUs">
-                    <ul className="bars">
-                      {sys.gpus.map((g) => (
-                        <li key={g.index}>
-                          <span>
-                            {g.name}
-                            {g.tempC !== null ? <span className="muted small"> {g.tempC.toFixed(0)} °C</span> : null}
-                          </span>
-                          {g.utilPercent !== null ? (
-                            <Meter value={g.utilPercent} label={`${g.name} utilisation`} />
-                          ) : (
-                            <span className="muted small">utilisation n/a</span>
-                          )}
-                          <span className="mono small">
-                            {g.utilPercent !== null ? percent(g.utilPercent) : "n/a"}
-                            {g.memUsedBytes !== null ? (
-                              <span className="muted">
-                                {" "}
-                                · {bytes(g.memUsedBytes)}
-                                {g.memTotalBytes ? ` / ${bytes(g.memTotalBytes)}` : " in use"}
-                              </span>
-                            ) : null}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </Section>
-                ) : null}
-                {sys.temperaturesC.length > 0 ? (
-                  <Section title="Temperatures">
-                    <ul className="inline-list">
-                      {sys.temperaturesC.map((t) => (
-                        <li key={t.label}>
-                          <span className="chip">
-                            {t.label} <strong>{t.celsius.toFixed(0)} °C</strong>
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  </Section>
-                ) : null}
-                <Section title="Top processes">
-                  <table className="rtable">
-                    <thead>
-                      <tr>
-                        <th scope="col">Process</th>
-                        <th scope="col">PID</th>
-                        <th scope="col">CPU</th>
-                        <th scope="col">Memory</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {sys.topProcesses.map((p) => (
-                        <tr key={p.pid}>
-                          <th scope="row" data-label="Process">
-                            {p.name}
-                          </th>
-                          <td data-label="PID" className="mono">
-                            {p.pid}
-                          </td>
-                          <td data-label="CPU" className="mono">
-                            {percent(p.cpuPercent, 1)}
-                          </td>
-                          <td data-label="Memory" className="mono">
-                            {bytes(p.memBytes)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </Section>
-              </>
-            ) : null}
-            <Collector title="Containers" data={d.containers}>
-              {(c) =>
-                c.containers.length === 0 ? (
-                  <Empty title={`No containers on ${c.engine}`} />
-                ) : (
-                  <table className="rtable">
-                    <thead>
-                      <tr>
-                        <th scope="col">Name</th>
-                        <th scope="col">Image</th>
-                        <th scope="col">State</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {c.containers.map((x) => (
-                        <tr key={x.id}>
-                          <th scope="row" data-label="Name">
-                            {x.name}
-                          </th>
-                          <td data-label="Image" className="mono small">
-                            {x.image}
-                          </td>
-                          <td data-label="State">
-                            <Badge tone={x.state === "running" ? "ok" : "muted"}>{x.status}</Badge>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )
-              }
-            </Collector>
-            <Collector title="Tailscale" data={d.tailscale}>
-              {(t) => (
-                <>
-                  <p>
-                    <Badge tone={t.self.online ? "ok" : "bad"}>{t.backendState}</Badge>{" "}
-                    <span className="mono small">
-                      {t.self.hostname} {t.self.ips.join(", ")}
-                    </span>
-                  </p>
-                  <table className="rtable">
-                    <thead>
-                      <tr>
-                        <th scope="col">Peer</th>
-                        <th scope="col">OS</th>
-                        <th scope="col">Address</th>
-                        <th scope="col">Status</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {t.peers.map((p) => (
-                        <tr key={p.hostname}>
-                          <th scope="row" data-label="Peer">
-                            {p.hostname}
-                            {p.exitNode ? <span className="chip">exit node</span> : null}
-                          </th>
-                          <td data-label="OS">{p.os}</td>
-                          <td data-label="Address" className="mono small">
-                            {p.ips[0]}
-                          </td>
-                          <td data-label="Status">
-                            {p.online ? (
-                              <Badge tone="ok">Online</Badge>
-                            ) : (
-                              <Badge tone="muted">
-                                Seen <Time iso={p.lastSeen} />
-                              </Badge>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </>
-              )}
-            </Collector>
-            {d.agentConfigView ? (
-              <Section title="Agent config">
-                <AgentConfigTable view={d.agentConfigView} />
-              </Section>
-            ) : null}
-            {d.genericSections.length > 0 ? (
-              <Section
-                title="Other reported data"
-                aside={<span className="muted small">Collectors without a dedicated view yet</span>}
-              >
-                {d.genericSections.map((g) => (
-                  <div key={g.name}>
-                    <JsonTree name={g.name} value={g.data} />
-                    <p className="muted small">
-                      Reported <Time iso={g.reportedAt} />
-                    </p>
-                  </div>
-                ))}
-              </Section>
-            ) : null}
-            <Section title="On this host">
-              <ul className="inline-list">
-                <li>
-                  <Link className="chip" to={`/projects?host=${id}`}>
-                    Projects{d.projects?.ok ? ` (${new Set(d.projects.projects.map(repoPath)).size})` : ""}
-                  </Link>
-                </li>
-                <li>
-                  <Link className="chip" to="/dev">
-                    Agent queue{d.agentQueue?.ok ? ` (${d.agentQueue.jobs.length})` : ""}
-                  </Link>
-                </li>
-                <li>
-                  <Link className="chip" to="/skills">
-                    Skills{d.skills?.ok ? ` (${d.skills.skills.length})` : ""}
-                  </Link>
-                </li>
-              </ul>
-            </Section>
-          </>
-        );
-      }}
+    <Async q={q} label="Loading machine">
+      {(d) => <MachineDetail key={d.host.id} d={d} />}
     </Async>
   );
 }

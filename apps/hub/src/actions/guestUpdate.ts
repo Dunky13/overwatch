@@ -13,6 +13,8 @@ import { defineAction, notConfigured, PlanError, requireHttp } from "./types.ts"
 const STORAGE_WARN_PCT = 85;
 // The community-scripts updater skips a container above this when nobody is there to ask.
 const APP_DISK_WARN_PCT = 80;
+// Containers one machine updates at the same time: each has its own CPU and memory, but they share the machine's disk.
+export const GUESTS_AT_ONCE = 4;
 
 const Input = z.object({
   vmids: z
@@ -24,7 +26,8 @@ const Input = z.object({
   scope: GuestUpdateScope,
 });
 
-function lastUpdateFailed(db: Db, hostId: string, vmid: number): boolean {
+/** When the last update of this container failed or was cut off; null when it did not. */
+export function lastFailedAt(db: Db, hostId: string, vmid: number): Date | null {
   const last = db
     .select()
     .from(executorJobs)
@@ -36,14 +39,15 @@ function lastUpdateFailed(db: Db, hostId: string, vmid: number): boolean {
       return spec.success && spec.data.kind === "guest.update" && spec.data.vmid === vmid;
     });
   // Cancelled after a daemon took it: it may have run on, and nobody heard how it ended.
-  return last?.status === "failed" || (last?.status === "cancelled" && last.assignedAt !== null);
+  const failed = last?.status === "failed" || (last?.status === "cancelled" && last.assignedAt !== null);
+  return failed ? (last.finishedAt ?? last.createdAt) : null;
 }
 
 export const guestUpdate = defineAction({
   id: "guest.update",
   name: "Update containers",
   description:
-    "Update the packages of one or more LXC containers, or the app inside them. Each one is snapshotted first, one after the other.",
+    "Update the packages of one or more LXC containers, or the app inside them. Each one is snapshotted first.",
   integration: "proxmox",
   input: Input,
   unavailable: (ctx) => notConfigured(ctx, "proxmox"),
@@ -54,8 +58,7 @@ export const guestUpdate = defineAction({
     const warnings = new Set<string>();
     const names: string[] = [];
     const full: string[] = [];
-    if (updatingGuests(ctx.db).size > 0)
-      warnings.add("Another container update is running now. This one waits and starts by itself when that is done.");
+    const updating = updatingGuests(ctx.db);
     const steps = input.vmids.map((vmid): PlanStep => {
       const g = all.find((x) => x.vmid === vmid && x.type === "lxc");
       if (!g?.node) throw new PlanError(`container ${vmid} not found`, 404);
@@ -68,6 +71,10 @@ export const guestUpdate = defineAction({
       if (input.scope === "app" && !app)
         throw new PlanError(`${name} was not installed by a community script, so its app cannot be updated from here`);
       names.push(name);
+      if (updating.has(vmid))
+        warnings.add(
+          `Another update of ${name} is not done yet. This one starts by itself after it, but not if that one fails.`,
+        );
       if (noRoom(g))
         full.push(
           `${name} has only ${Math.max(0, Math.round((g.maxdisk - g.disk) / 1e6))} MB of disk space left, so its update would fail. Make its disk bigger first, on ${g.node}: pct resize ${vmid} rootfs +2G`,
@@ -76,7 +83,7 @@ export const guestUpdate = defineAction({
         warnings.add(
           `The disk of ${name} is ${Math.round((g.disk / g.maxdisk) * 100)}% full. The app updater may skip it above ${APP_DISK_WARN_PCT}%.`,
         );
-      if (lastUpdateFailed(ctx.db, host.hostId, vmid))
+      if (lastFailedAt(ctx.db, host.hostId, vmid))
         warnings.add(
           `The last update of ${name} failed or was cut off, so it may be half updated. Consider going back first: pct listsnapshot ${vmid} shows the overwatch-preupdate snapshots. Once an update succeeds, the older ones are deleted.`,
         );
@@ -105,7 +112,10 @@ export const guestUpdate = defineAction({
       warnings.add(
         "The community-scripts updater runs as root on the node and fetches the app's current script from GitHub.",
       );
-    if (steps.length > 1) warnings.add("Containers are updated one by one; the first failure stops the rest.");
+    if (steps.length > 1)
+      warnings.add(
+        `Up to ${GUESTS_AT_ONCE} containers per machine are updated at the same time. One that fails does not stop the others.`,
+      );
     const what = input.scope === "os" ? "packages" : "app";
     return {
       title: names.length === 1 ? `Update ${what} of ${names[0]}` : `Update ${what} of ${names.length} containers`,

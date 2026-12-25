@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { Link } from "react-router";
-import type { GuestUpdateView, HomelabView } from "@overwatch/protocol";
+import type { GuestUpdateView, HomelabView, Plan } from "@overwatch/protocol";
 import { relTime } from "../format.ts";
+import { HostLink } from "../links.tsx";
 import { needsLook, oldCheck, staleLists, updateSummary } from "../guestUpdates.ts";
-import { LAST_RUN_MS, lastRun } from "../fixRow.tsx";
+import { notDoneSince } from "../fixRow.tsx";
 import { PlanButton } from "../planButton.tsx";
 import { usePlans } from "../queries.ts";
 import { OldDaemon } from "./Hosts.tsx";
@@ -26,23 +27,29 @@ function AppVersion({ u }: { u: GuestUpdateView }) {
   );
 }
 
-/** The newest container update, while it runs or when it went wrong: a run goes on after its page is closed. */
-function LastRun() {
-  const last = lastRun(usePlans().data?.plans ?? [], (p) => p.actionId === "guest.update");
-  const e = last?.execution;
-  if (!last || !e || e.status === "succeeded" || (e.finishedAt && Date.now() - Date.parse(e.finishedAt) > LAST_RUN_MS))
-    return null;
+/** Container updates that run now, or went wrong today and were not done since: a run goes on after its page is closed. */
+function Runs() {
+  const runs = (usePlans().data?.plans ?? []).filter((p) => p.actionId === "guest.update");
+  const failed = notDoneSince(runs);
+  return runs
+    .filter((p) => (p.status === "executing" && !p.execution?.dryRun) || failed.includes(p))
+    .map((p) => <Run key={p.id} plan={p} />);
+}
+
+function Run({ plan }: { plan: Plan }) {
+  const e = plan.execution;
+  if (!e) return null;
   return (
     <div className={`banner banner-act ${e.finishedAt ? "banner-bad" : "banner-info"}`} role="note">
       <span>
-        <strong>{e.finishedAt ? "The last update stopped." : "An update is running."}</strong> {last.title}
+        <strong>{e.finishedAt ? "An update went wrong." : "An update is running."}</strong> {plan.title}
         {e.finishedAt ? (
           <>
             , <Time iso={e.finishedAt} />
           </>
         ) : null}
       </span>
-      <Link to={`/actions?plan=${last.id}`}>{e.finishedAt ? "See why" : "See progress"}</Link>
+      <Link to={`/actions?plan=${plan.id}`}>{e.finishedAt ? "See why" : "See progress"}</Link>
     </div>
   );
 }
@@ -69,7 +76,7 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
   const all = updatable.length > 0 && updatable.every((u) => picked.has(u.vmid));
   return (
     <>
-      <LastRun />
+      <Runs />
       {unchecked.map((n) => (
         <div key={n.node} className="banner banner-warn banner-act" role="note">
           <span>
@@ -119,9 +126,11 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
                         onChange={() => toggle(u.vmid)}
                       />
                       <span className="row-main">
-                        <strong>{u.name}</strong>
+                        <Link className="name-link" to={`/homelab/guests/${u.vmid}`}>
+                          <strong>{u.name}</strong>
+                        </Link>
                         <span className="muted small">
-                          LXC {u.vmid} · {u.node}
+                          LXC {u.vmid} · <HostLink name={u.node}>{u.node}</HostLink>
                         </span>
                       </span>
                     </label>
@@ -169,7 +178,7 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
               <p className="muted small">
                 {picked.size === 0 ? "Tick the containers to update. " : ""}Packages are the container's system updates;
                 an app update installs a new version of the app itself. You see the plan first, each container gets a
-                snapshot, and the first failure stops the rest.
+                snapshot, and one that fails does not stop the others.
               </p>
             </>
           )}
@@ -182,9 +191,11 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
             {current.map((u) => (
               <li key={u.vmid} className="row update-row">
                 <span className="row-main">
-                  <strong>{u.name}</strong>
+                  <Link className="row-open" to={`/homelab/guests/${u.vmid}`}>
+                    <strong>{u.name}</strong>
+                  </Link>
                   <span className="muted small">
-                    LXC {u.vmid} · {u.node}
+                    LXC {u.vmid} · <HostLink name={u.node}>{u.node}</HostLink>
                   </span>
                 </span>
                 <span className="update-what">

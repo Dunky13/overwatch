@@ -4,6 +4,7 @@ import type { UsageResponse } from "@overwatch/protocol";
 import { StackedBars, type StackGroup } from "../charts.tsx";
 import { delta, tokens, usd } from "../format.ts";
 import { HostMark, identity } from "../identity.tsx";
+import { HostLink, ProjectLink } from "../links.tsx";
 import { Kpi, KpiRow } from "../kpi.tsx";
 import { useUsage } from "../queries.ts";
 import { Async, Empty, PageHeader, Sparkline } from "../ui.tsx";
@@ -12,7 +13,7 @@ type Usage = z.infer<typeof UsageResponse>;
 const RANGES = ["today", "7d", "30d", "90d", "6m"] as const;
 const RANGE_LABEL = { today: "Today", "7d": "7d", "30d": "30d", "90d": "90d", "6m": "6m" } as const;
 const GROUPS = [
-  { id: "host", label: "Host" },
+  { id: "host", label: "Machine" },
   { id: "model", label: "Model" },
   { id: "project", label: "Project" },
   { id: "source", label: "Source" },
@@ -83,12 +84,20 @@ function Triad({
           {rows.slice(0, 6).map((r) => (
             <li key={r.key}>
               <span className="triad-name" title={r.label}>
-                {title === "Hosts" ? (
+                {title === "Machines" ? (
                   <HostMark name={r.label} size={14} />
                 ) : (
                   <i className="swatch" style={{ background: color(r.key, r.label) }} aria-hidden="true" />
                 )}
-                <span>{r.label}</span>
+                {title === "Machines" ? (
+                  <HostLink name={r.label}>{r.label}</HostLink>
+                ) : title === "Projects" ? (
+                  <ProjectLink hostId={null} project={r.key}>
+                    {r.label}
+                  </ProjectLink>
+                ) : (
+                  <span>{r.label}</span>
+                )}
               </span>
               <Sparkline
                 points={r.daily.map((v, i) => ({ t: i, v }))}
@@ -202,7 +211,8 @@ export function UsagePage() {
                 </div>
                 {total === 0 ? (
                   <Empty title="No usage in this range">
-                    Token counts come from Claude Code, Codex and T3 Code session logs reported by the host daemons.
+                    Token counts come from Claude Code, Codex and T3 Code session logs reported by the daemon on each
+                    machine.
                   </Empty>
                 ) : (
                   <>
@@ -244,7 +254,7 @@ export function UsagePage() {
                   fmt={fmt}
                   color={(k, l) => (u.groupBy === "project" ? colorOf(k, l) : identity(l).color)}
                 />
-                <Triad title="Hosts" rows={u.hosts} fmt={fmt} color={(_k, l) => identity(l).color} />
+                <Triad title="Machines" rows={u.hosts} fmt={fmt} color={(_k, l) => identity(l).color} />
               </div>
               {u.unknownModels.length > 0 ? (
                 <p className="banner banner-warn" role="note">

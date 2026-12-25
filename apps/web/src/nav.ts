@@ -18,6 +18,11 @@ export const AREAS: Area[] = [
     pages: [
       { to: "/homelab", label: "Containers", words: "guests lxc vm proxmox apps" },
       { to: "/homelab#updates", label: "Updates", words: "packages upgrade apt" },
+      {
+        to: "/homelab#alignment",
+        label: "Alignment",
+        words: "routes caddy reservations dhcp kea mac hostnames mismatch",
+      },
       { to: "/homelab#security", label: "Security", words: "notices exposed access list caddy" },
       { to: "/homelab#backups", label: "Backups", words: "vzdump restore" },
       { to: "/homelab#network", label: "Network", words: "opnsense firewall dhcp leases gateway sites" },

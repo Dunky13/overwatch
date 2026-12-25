@@ -37,7 +37,7 @@ describe("pairing card", () => {
     expect(formatCode("482193")).toBe("482 193");
     wrap();
     expect(screen.getByText("482 193")).toBeInTheDocument();
-    expect(screen.getByText("Check this matches the code on the host.")).toBeInTheDocument();
+    expect(screen.getByText("Check this matches the code on the machine.")).toBeInTheDocument();
     expect(screen.getByText(/10\.100\.40\.30/)).toBeInTheDocument();
   });
   it("approves with the adjusted roles", async () => {

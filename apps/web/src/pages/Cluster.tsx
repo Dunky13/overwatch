@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router";
+import { useEffect, useId, useRef, useState } from "react";
+import { Link, useSearchParams } from "react-router";
 import { z } from "zod";
-import { compareK3s, type K3sSnapshot, type LabelSelector } from "@overwatch/protocol";
+import { compareK3s, type HostSummary, type K3sSnapshot, type LabelSelector } from "@overwatch/protocol";
 import { hostState } from "./Hosts.tsx";
 import { K3sGate } from "../gate.tsx";
-import { bytes, percent, piThrottleFlags, ratioPercent } from "../format.ts";
+import { bytes, percent, piThrottleFlags, plural, ratioPercent } from "../format.ts";
 import { useHosts, usePodLogs, type PodLogParams } from "../queries.ts";
 import { HostName } from "../identity.tsx";
-import { missingCaption, restingNodes, useK3sData } from "../integrations.ts";
+import { missingCaption, restingNodes, shortName, useK3sData } from "../integrations.ts";
+import { HostLink, hostNamed, useLinkedRow } from "../links.tsx";
 import { Kpi, KpiRow, SegMeter } from "../kpi.tsx";
 import { Async, Badge, Empty, Meter, PageHeader, Section, Time } from "../ui.tsx";
 import { PiUpdates } from "./PiUpdates.tsx";
@@ -165,66 +166,117 @@ function PodLogs({ id, pod, onClose }: { id: string; pod: Pod; onClose: () => vo
   );
 }
 
-export function PodsByNode({ k }: { k: K3s }) {
+/** Pods with their logs, one log open at a time. `reasons` says why a pod is not ready. */
+function PodRows({
+  pods,
+  linked,
+  reasons,
+}: {
+  pods: Pod[];
+  linked?: ReturnType<typeof useLinkedRow>;
+  reasons?: ReadonlyMap<string, string>;
+}) {
   const [open, setOpen] = useState<string | null>(null);
+  const list = useId();
+  return (
+    <ul className="rows">
+      {pods.map((p) => {
+        const key = podKey(p);
+        const ok = p.phase === "Succeeded" || p.ready === p.containers.length;
+        const reason = reasons?.get(key);
+        return (
+          <li key={key} className="pod-row" {...linked?.(key)}>
+            <span className="row-main">
+              <strong>{p.name}</strong>
+              <span className="muted small">
+                {p.namespace}
+                {reasons ? <> on {p.node ? <HostLink name={p.node}>{p.node}</HostLink> : "no node yet"}</> : null}
+              </span>
+            </span>
+            <span className="small">
+              <Badge tone={ok ? "ok" : "warn"}>{reason ?? p.phase}</Badge>{" "}
+              {p.containers.length > 0 ? (
+                <span className="mono">
+                  {p.ready}/{p.containers.length}
+                </span>
+              ) : null}
+              {p.restarts > 0 ? <span className="muted">{` · ${plural(p.restarts, "restart")}`}</span> : null}
+            </span>
+            {p.containers.length > 0 ? (
+              <button
+                type="button"
+                id={`${list}-btn-${key}`}
+                className="btn btn-quiet"
+                aria-expanded={open === key}
+                aria-controls={`${list}-${key}`}
+                onClick={() => setOpen(open === key ? null : key)}
+              >
+                Logs
+              </button>
+            ) : null}
+            {open === key ? (
+              <PodLogs
+                id={`${list}-${key}`}
+                pod={p}
+                onClose={() => {
+                  setOpen(null);
+                  requestAnimationFrame(() => document.getElementById(`${list}-btn-${key}`)?.focus());
+                }}
+              />
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const podKey = (p: { namespace: string; name: string }) => `${p.namespace}/${p.name}`;
+
+/** What is broken stands first, with its logs. Home and the phone link here with `?pod=`. */
+export function NotReady({ k }: { k: K3s }) {
+  const linked = useLinkedRow("pod");
+  const asked = useSearchParams()[0].get("pod");
+  const known = new Map(k.pods.map((p) => [podKey(p), p]));
+  const pods = k.notReadyPods.map((p) => known.get(podKey(p)) ?? { ...p, ready: 0, containers: [], startedAt: null });
+  const reasons = new Map(k.notReadyPods.map((p) => [podKey(p), p.reason ?? p.phase]));
+  const solved = asked !== null && !reasons.has(asked);
+  return (
+    <>
+      {solved ? (
+        <p className="banner banner-ok" role="note">
+          {asked.split("/").at(-1)} is ready again, or a new pod took its place.
+        </p>
+      ) : null}
+      {pods.length > 0 ? (
+        <Section title={`Pods not ready (${pods.length})`} id="not-ready">
+          <PodRows pods={pods} linked={linked} reasons={reasons} />
+        </Section>
+      ) : null}
+    </>
+  );
+}
+
+export function PodsByNode({ k }: { k: K3s }) {
   const byNode = Map.groupBy(k.pods, (p) => p.node ?? "unscheduled");
   const nodes = [...byNode.keys()].toSorted((a, b) => a.localeCompare(b));
   const cp = new Set(k.nodes.filter((n) => n.controlPlane).map((n) => n.name));
   return (
-    <Section title={`Pods (${k.pods.length})`}>
+    <Section title={`All pods (${k.pods.length})`} id="pods">
       {nodes.map((node) => {
         const pods = byNode.get(node) ?? [];
         const unready = pods.filter((p) => p.phase !== "Succeeded" && p.ready < p.containers.length).length;
         return (
-          <details key={node} className="pods-node" open={unready > 0}>
+          <details key={node} className="pods-node">
             <summary>
               <b>{node}</b>
               {cp.has(node) ? <span className="chip">control plane</span> : null}
               <span className="muted small">
-                {pods.length} pods{unready ? ` · ${unready} not ready` : ""}
+                {plural(pods.length, "pod")}
+                {unready ? ` · ${unready} not ready` : ""}
               </span>
             </summary>
-            <ul className="rows">
-              {pods.map((p) => {
-                const key = `${p.namespace}/${p.name}`;
-                const ok = p.phase === "Succeeded" || p.ready === p.containers.length;
-                return (
-                  <li key={key} className="pod-row">
-                    <span className="row-main">
-                      <strong>{p.name}</strong>
-                      <span className="muted small">{p.namespace}</span>
-                    </span>
-                    <span className="small">
-                      <Badge tone={ok ? "ok" : "warn"}>{p.phase}</Badge>{" "}
-                      <span className="mono">
-                        {p.ready}/{p.containers.length}
-                      </span>
-                      {p.restarts > 0 ? <span className="muted">{` · ${p.restarts} restarts`}</span> : null}
-                    </span>
-                    <button
-                      type="button"
-                      id={`logs-btn-${key}`}
-                      className="btn btn-quiet"
-                      aria-expanded={open === key}
-                      aria-controls={`logs-${key}`}
-                      onClick={() => setOpen(open === key ? null : key)}
-                    >
-                      Logs
-                    </button>
-                    {open === key ? (
-                      <PodLogs
-                        id={`logs-${key}`}
-                        pod={p}
-                        onClose={() => {
-                          setOpen(null);
-                          requestAnimationFrame(() => document.getElementById(`logs-btn-${key}`)?.focus());
-                        }}
-                      />
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ul>
+            <PodRows pods={pods} />
           </details>
         );
       })}
@@ -232,18 +284,28 @@ export function PodsByNode({ k }: { k: K3s }) {
   );
 }
 
-function PiNodes() {
+/** Pis and k3s machines the cluster itself does not list: those it does are in its own table. */
+function PiNodes({ listed }: { listed: ReadonlySet<string> | null }) {
   const q = useHosts();
   return (
     <Async q={q}>
       {({ hosts }) => {
-        const all = hosts.filter((h) => h.roles.includes("pi") || h.roles.includes("k3s"));
+        const all = hosts.filter(
+          (h) =>
+            (h.roles.includes("pi") || h.roles.includes("k3s")) &&
+            ![h.name, h.info?.hostname ?? ""].some((n) => listed?.has(shortName(n))),
+        );
         const pis = all.filter((h) => !h.asleep);
         const off = all.filter((h) => h.asleep).map((h) => h.name);
-        return all.length === 0 ? (
-          <Empty title="No Pi or k3s hosts reporting">Pair a host with the pi or k3s role.</Empty>
-        ) : (
-          <>
+        if (all.length === 0)
+          return listed?.size ? null : (
+            <Empty title="No Pi or k3s machines reporting">Pair a machine with the pi or k3s role.</Empty>
+          );
+        return (
+          <Section
+            title={listed?.size ? "Raspberry Pis outside the cluster" : "Nodes"}
+            id={listed?.size ? undefined : "nodes"}
+          >
             {off.length > 0 ? <p className="muted">Switched off on purpose: {off.join(", ")}.</p> : null}
             <ul className="racks">
               {pis.map((h) => (
@@ -285,7 +347,7 @@ function PiNodes() {
                 </li>
               ))}
             </ul>
-          </>
+          </Section>
         );
       }}
     </Async>
@@ -305,6 +367,7 @@ function ClusterKpis() {
       <Kpi
         icon="queue"
         label="Nodes ready"
+        to={nodes ? "#nodes" : undefined}
         value={nodes ? ready : "—"}
         unit={nodes ? `/ ${expected}` : undefined}
         caption={nodes ? (resting ? `${resting} switched off on purpose` : undefined) : missingCaption("k3s", k)}
@@ -322,9 +385,15 @@ function ClusterKpis() {
       <Kpi
         icon="chip"
         label="Pods"
+        to={k.data ? (k.data.notReadyPods.length ? "#not-ready" : "#pods") : undefined}
         value={nodes ? nodes.reduce((a, n) => a + n.podCount, 0) : "—"}
-        caption={k.data ? `${k.data.notReadyPods.length} not ready` : undefined}
-        tone={k.data?.notReadyPods.length ? "warn" : undefined}
+        caption={
+          k.data ? (
+            <span className={k.data.notReadyPods.length ? "tone-text-warn" : undefined}>
+              {k.data.notReadyPods.length} not ready
+            </span>
+          ) : undefined
+        }
       />
       <Kpi
         icon="key"
@@ -339,175 +408,149 @@ function ClusterKpis() {
         }
         caption={k.data ? `${k.data.totalRestarts} container restarts` : undefined}
       />
-      <Kpi icon="alert" label="Throttled Pis" value={throttled} tone={throttled ? "warn" : undefined} />
+      <Kpi to="#nodes" icon="alert" label="Throttled Pis" value={throttled} tone={throttled ? "warn" : undefined} />
     </KpiRow>
+  );
+}
+
+function Nodes({ k, hosts }: { k: K3s; hosts: HostSummary[] }) {
+  const linked = useLinkedRow("node");
+  const off = restingNodes(k.nodes, hosts);
+  const throttled = (name: string) => hostNamed(hosts, name)?.piThrottled ?? 0;
+  // Broken, then ready, then off on purpose.
+  const order = (n: K3sNode) => (n.ready ? 1 : off.has(n.name) ? 2 : 0);
+  return (
+    <Section title="Nodes" id="nodes">
+      <table className="rtable">
+        <thead>
+          <tr>
+            <th scope="col">Node</th>
+            <th scope="col">Status</th>
+            <th scope="col">CPU</th>
+            <th scope="col">Memory</th>
+            <th scope="col">Pods</th>
+            <th scope="col">k3s</th>
+            <th scope="col">OS</th>
+          </tr>
+        </thead>
+        <tbody>
+          {k.nodes
+            .toSorted((a, b) => order(a) - order(b))
+            .map((n) => (
+              <tr key={n.name} {...linked(n.name)}>
+                <th scope="row" data-label="Node">
+                  <HostLink name={n.name}>{n.name}</HostLink>
+                  {n.controlPlane ? <span className="chip">control plane</span> : null}
+                  {n.labels["fleet.example.net/tier"] ? (
+                    <span className="muted small block">tier {n.labels["fleet.example.net/tier"]}</span>
+                  ) : null}
+                </th>
+                <td data-label="Status">
+                  <Badge tone={n.ready ? "ok" : off.has(n.name) ? "muted" : "bad"}>
+                    {n.ready ? "Ready" : off.has(n.name) ? "Off on purpose" : "Not ready"}
+                  </Badge>
+                  {throttled(n.name) ? (
+                    <Badge tone="warn">{piThrottleFlags(throttled(n.name))[0] ?? "Throttled"}</Badge>
+                  ) : null}
+                </td>
+                <td data-label="CPU">
+                  {n.cpuUsage === null ? (
+                    <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
+                  ) : (
+                    <div className="meter-cell">
+                      <Meter value={ratioPercent(n.cpuUsage, n.cpuAllocatable)} label={`${n.name} CPU`} />
+                      <span className="mono small">
+                        {percent(ratioPercent(n.cpuUsage, n.cpuAllocatable))} of {plural(n.cpuAllocatable, "core")}
+                      </span>
+                    </div>
+                  )}
+                </td>
+                <td data-label="Memory">
+                  {n.memUsageBytes === null ? (
+                    <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
+                  ) : (
+                    <div className="meter-cell">
+                      <Meter value={ratioPercent(n.memUsageBytes, n.memAllocatableBytes)} label={`${n.name} memory`} />
+                      <span className="mono small">
+                        {percent(ratioPercent(n.memUsageBytes, n.memAllocatableBytes))} of{" "}
+                        {bytes(n.memAllocatableBytes)}
+                      </span>
+                    </div>
+                  )}
+                </td>
+                <td data-label="Pods" className="mono">
+                  {n.podCount}
+                </td>
+                <td data-label="k3s" className="small">
+                  <span className="mono">{n.kubeletVersion}</span>
+                  {k.latestK3s && compareK3s(k.latestK3s, n.kubeletVersion) > 0 ? (
+                    <Badge tone="warn">{`${k.latestK3s} available`}</Badge>
+                  ) : null}
+                  <span className="muted block">
+                    {(() => {
+                      const plan = coveredBy(k, n);
+                      if (!plan) return "upgraded by hand";
+                      return plan.applying.includes(n.name) ? `upgrading (${plan.name})` : `via ${plan.name}`;
+                    })()}
+                  </span>
+                </td>
+                <td data-label="OS" className="small">
+                  {n.osImage || "n/a"}
+                  <span className="muted block mono">{n.kernelVersion}</span>
+                </td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
+    </Section>
   );
 }
 
 export function ClusterPage() {
   const hosts = useHosts().data?.hosts ?? [];
+  const k = useK3sData().data;
   return (
     <>
       <PageHeader title="Cluster" lede="The Raspberry Pi k3s cluster.">
-        <Link className="btn btn-primary" to="/actions?action=k8s.spin-up">
+        <Link className="btn" to="/actions?action=k8s.spin-up">
           Spin up a workload
         </Link>
       </PageHeader>
       <ClusterKpis />
-      <section className="hero" aria-labelledby="rk-t">
-        <div className="hero-head">
-          <h2 id="rk-t">Nodes</h2>
-        </div>
-        <PiNodes />
-      </section>
-      <PiUpdates />
       <K3sGate>
-        {(k) => {
-          const off = restingNodes(k.nodes, hosts);
-          return (
-            <>
-              <Section title="Kubernetes nodes">
-                <table className="rtable">
-                  <thead>
-                    <tr>
-                      <th scope="col">Node</th>
-                      <th scope="col">Status</th>
-                      <th scope="col">CPU</th>
-                      <th scope="col">Memory</th>
-                      <th scope="col">Pods</th>
-                      <th scope="col">k3s</th>
-                      <th scope="col">OS</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {k.nodes
-                      .toSorted((a, b) => Number(b.ready) - Number(a.ready))
-                      .map((n) => (
-                        <tr key={n.name}>
-                          <th scope="row" data-label="Node">
-                            {n.name}
-                            {n.controlPlane ? <span className="chip">control plane</span> : null}
-                            {n.labels["fleet.example.net/tier"] ? (
-                              <span className="muted small block">tier {n.labels["fleet.example.net/tier"]}</span>
-                            ) : null}
-                          </th>
-                          <td data-label="Status">
-                            <Badge tone={n.ready ? "ok" : off.has(n.name) ? "muted" : "bad"}>
-                              {n.ready ? "Ready" : off.has(n.name) ? "Off on purpose" : "Not ready"}
-                            </Badge>
-                          </td>
-                          <td data-label="CPU">
-                            {n.cpuUsage === null ? (
-                              <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
-                            ) : (
-                              <div className="meter-cell">
-                                <Meter value={ratioPercent(n.cpuUsage, n.cpuAllocatable)} label={`${n.name} CPU`} />
-                                <span className="mono small">
-                                  {n.cpuUsage.toFixed(2)} / {n.cpuAllocatable}
-                                </span>
-                              </div>
-                            )}
-                          </td>
-                          <td data-label="Memory">
-                            {n.memUsageBytes === null ? (
-                              <span className="muted">{k.metricsServer ? "no metrics" : "no metrics-server"}</span>
-                            ) : (
-                              <div className="meter-cell">
-                                <Meter
-                                  value={ratioPercent(n.memUsageBytes, n.memAllocatableBytes)}
-                                  label={`${n.name} memory`}
-                                />
-                                <span className="mono small">
-                                  {bytes(n.memUsageBytes)} / {bytes(n.memAllocatableBytes)}
-                                </span>
-                              </div>
-                            )}
-                          </td>
-                          <td data-label="Pods" className="mono">
-                            {n.podCount}
-                          </td>
-                          <td data-label="k3s" className="small">
-                            <span className="mono">{n.kubeletVersion}</span>
-                            {k.latestK3s && compareK3s(k.latestK3s, n.kubeletVersion) > 0 ? (
-                              <Badge tone="warn">{`${k.latestK3s} available`}</Badge>
-                            ) : null}
-                            <span className="muted block">
-                              {(() => {
-                                const plan = coveredBy(k, n);
-                                if (!plan) return "upgraded by hand";
-                                return plan.applying.includes(n.name) ? `upgrading (${plan.name})` : `via ${plan.name}`;
-                              })()}
-                            </span>
-                          </td>
-                          <td data-label="OS" className="small">
-                            {n.osImage || "n/a"}
-                            <span className="muted block mono">{n.kernelVersion}</span>
-                          </td>
-                        </tr>
-                      ))}
-                  </tbody>
-                </table>
-                <p className="muted small">{k.totalRestarts} container restarts in total.</p>
-              </Section>
-              <UpgradePanel k={k} />
-              <PodsByNode k={k} />
-              <Section title={`Pods not ready (${k.notReadyPods.length})`}>
-                {k.notReadyPods.length === 0 ? (
-                  <Empty title="All pods are ready" />
-                ) : (
-                  <table className="rtable">
-                    <thead>
-                      <tr>
-                        <th scope="col">Pod</th>
-                        <th scope="col">Node</th>
-                        <th scope="col">Phase</th>
-                        <th scope="col">Reason</th>
-                        <th scope="col">Restarts</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {k.notReadyPods.map((p) => (
-                        <tr key={`${p.namespace}/${p.name}`}>
-                          <th scope="row" data-label="Pod">
-                            {p.name}
-                            <span className="muted small block">{p.namespace}</span>
-                          </th>
-                          <td data-label="Node">{p.node ?? "unscheduled"}</td>
-                          <td data-label="Phase">
-                            <Badge tone="warn">{p.phase}</Badge>
-                          </td>
-                          <td data-label="Reason">{p.reason ?? "n/a"}</td>
-                          <td data-label="Restarts" className="mono">
-                            {p.restarts}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </Section>
-              <Section title="Recent warnings">
-                {k.warningEvents.length === 0 ? (
-                  <Empty title="No warning events" />
-                ) : (
-                  <ul className="events">
-                    {k.warningEvents.map((e, i) => (
-                      <li key={i}>
-                        <strong>{e.reason}</strong>{" "}
-                        <span className="mono small">
-                          {e.object} in {e.namespace}
-                        </span>
-                        {e.count > 1 ? ` x${e.count}` : ""} <Time iso={e.lastSeen} />
-                        <p className="muted">{e.message}</p>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </Section>
-            </>
-          );
-        }}
+        {(now) => (
+          <>
+            <NotReady k={now} />
+            <Nodes k={now} hosts={hosts} />
+          </>
+        )}
       </K3sGate>
+      <PiNodes listed={k ? new Set(k.nodes.map((n) => shortName(n.name))) : null} />
+      <PiUpdates />
+      {k ? (
+        <>
+          <UpgradePanel k={k} />
+          <PodsByNode k={k} />
+          <Section title="Recent warnings">
+            {k.warningEvents.length === 0 ? (
+              <Empty title="No warning events" />
+            ) : (
+              <ul className="events">
+                {k.warningEvents.map((e, i) => (
+                  <li key={i}>
+                    <strong>{e.reason}</strong>{" "}
+                    <span className="mono small">
+                      {e.object} in {e.namespace}
+                    </span>
+                    {e.count > 1 ? ` x${e.count}` : ""} <Time iso={e.lastSeen} />
+                    <p className="muted">{e.message}</p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
+        </>
+      ) : null}
     </>
   );
 }

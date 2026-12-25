@@ -50,6 +50,8 @@ const STEP_LABEL: Record<StepResultT["status"], string> = {
   "would-send": "Would send",
 };
 
+const LIVE_LABEL = { waiting: "Waiting", starting: "Starting", running: "Running" };
+
 const pretty = (v: unknown): string => JSON.stringify(v, null, 2);
 
 // ---------- plan review ----------
@@ -84,6 +86,14 @@ function Log({ text, follow = false }: { text: string; follow?: boolean }) {
   );
 }
 
+/** The hub was cut off while this step was in hand, so it may have gone on. Only container updates have several in hand. */
+function unheard(plan: PlanT, stepId: string): boolean {
+  const results = plan.execution?.steps ?? [];
+  if (plan.status !== "failed" || !results.some((r) => r.stepId === "internal")) return false;
+  const left = plan.steps.filter((s) => !results.some((r) => r.stepId === s.id));
+  return (plan.actionId === "guest.update" ? left : left.slice(0, 1)).some((s) => s.id === stepId);
+}
+
 /** Where a plan that was started stands, at the top: which step, or how it ended. */
 function Progress({ plan }: { plan: PlanT }) {
   const box = useRef<HTMLDivElement>(null);
@@ -97,10 +107,16 @@ function Progress({ plan }: { plan: PlanT }) {
   const total = plan.steps.length;
   const done = e.steps.filter((s) => s.status === "ok").length;
   // A failure outside the steps (refused at its turn, hub restart) has a result that belongs to no step.
-  const failed = e.steps.find((s) => s.status === "failed");
+  const outside = e.steps.find((s) => !plan.steps.some((p) => p.id === s.stepId));
+  const wrong = e.steps.filter((s) => s.status === "failed" && s !== outside);
+  const failed = wrong[0];
   const failedAt = plan.steps.findIndex((s) => s.id === failed?.stepId);
   const left = e.steps.filter((s) => s.status === "skipped").length;
-  const waits = plan.live?.state === "waiting";
+  const unknown = plan.steps.filter((s) => unheard(plan, s.id)).length;
+  // Container updates run side by side, and one that fails stops no other. Everything else goes step by step.
+  const sideBySide = plan.actionId === "guest.update";
+  const running = plan.live?.filter((l) => l.state !== "waiting").length ?? 0;
+  const waits = running === 0 ? plan.live?.[0] : undefined;
   return (
     <div
       ref={box}
@@ -111,12 +127,16 @@ function Progress({ plan }: { plan: PlanT }) {
         <>
           <strong>
             {waits
-              ? `Waits for "${plan.live?.waitsFor ?? "another run"}"`
-              : total > 1
-                ? `Working on step ${Math.min(e.steps.length + 1, total)} of ${total}`
-                : "Working on it"}
+              ? `Waits for ${waits.waitsFor ? `"${waits.waitsFor}"` : "another run"}`
+              : total > 1 && sideBySide
+                ? `${e.steps.length} of ${total} finished${wrong.length > 0 ? ` (${wrong.length} failed)` : ""}, ${running} running now`
+                : total > 1
+                  ? `Working on step ${Math.min(e.steps.length + 1, total)} of ${total}`
+                  : "Working on it"}
           </strong>
-          {total > 1 ? <progress max={total} value={done} aria-label={`${done} of ${total} steps done`} /> : null}
+          {total > 1 ? (
+            <progress max={total} value={e.steps.length} aria-label={`${e.steps.length} of ${total} steps finished`} />
+          ) : null}
           <span>
             {waits ? "It starts by itself when that is done. " : ""}You can leave this page; it goes on without you.
           </span>
@@ -126,12 +146,19 @@ function Progress({ plan }: { plan: PlanT }) {
       ) : (
         <>
           <strong>
-            {total > 1 && failedAt >= 0 ? `Stopped: step ${failedAt + 1} of ${total} failed.` : "Failed."}
+            {total > 1 && failedAt >= 0
+              ? sideBySide
+                ? `${wrong.length} of ${total} failed.`
+                : `Stopped: step ${failedAt + 1} of ${total} failed.`
+              : "Failed."}
           </strong>
           <span>
-            {done > 0 ? `${done} done before it. ` : ""}
+            {done > 0 ? `${done} done${sideBySide ? "" : " before it"}. ` : ""}
             {left > 0 ? `${left} not started. ` : ""}
-            {failedAt >= 0 && JobAnswer.safeParse(failed?.response).success ? "Its log is below." : failed?.error}
+            {unknown > 0 ? `${unknown} unknown. ` : ""}
+            {[JobAnswer.safeParse(failed?.response).success ? "Its log is below." : failed?.error, outside?.error]
+              .filter(Boolean)
+              .join(" ")}
           </span>
         </>
       )}
@@ -145,7 +172,7 @@ function Progress({ plan }: { plan: PlanT }) {
 }
 
 // One button instead of typing (ADR 0001, decision 9): a start or restart destroys nothing, an update takes a snapshot
-// first, and a backup job only gains members or is switched on.
+// first, a backup job only gains members or is switched on, a backup leaves the older ones alone, and aligning without deletions only corrects records.
 const ONE_TAP = new Map([
   ["start", "Start"],
   ["reboot", "Restart"],
@@ -155,8 +182,11 @@ const oneTap = (plan: PlanT): string | null => {
   if (!step || plan.reclaim) return null;
   if (plan.actionId === "guest.update" && plan.steps.every((s) => s.request.kind === "executor"))
     return `Update ${more.length > 0 ? `${plan.steps.length} containers` : plan.confirm}`;
+  // With deletions among them it asks for "delete N" instead.
+  if (plan.actionId === "homelab.align" && plan.confirm === "align") return "Align";
   if (more.length > 0) return null;
   if (plan.actionId === "proxmox.backup-job" && step.id === "change") return "Change the backup";
+  if (plan.actionId === "proxmox.backup-now" && step.id === "backup") return `Back up ${plan.confirm} now`;
   const verb = plan.actionId === "proxmox.power" ? ONE_TAP.get(step.id) : undefined;
   return verb ? `${verb} ${plan.confirm}` : null;
 };
@@ -224,7 +254,7 @@ export function PlanReview({
       <ol className="steps">
         {plan.steps.map((s, i) => {
           const r = results.get(s.id);
-          const now = plan.status === "executing" && plan.live?.state !== "waiting" && i === results.size;
+          const now = plan.live?.find((l) => l.stepId === s.id);
           const answer = JobAnswer.safeParse(r?.response);
           return (
             <li key={s.id} className="step">
@@ -236,22 +266,24 @@ export function PlanReview({
                 {r ? (
                   <Badge tone={STEP_TONE[r.status]}>{STEP_LABEL[r.status]}</Badge>
                 ) : now ? (
-                  <Badge tone="info">{plan.live?.state === "starting" ? "Starting" : "Running"}</Badge>
-                ) : plan.status === "executing" ? (
+                  <Badge tone={now.state === "waiting" ? "muted" : "info"}>{LIVE_LABEL[now.state]}</Badge>
+                ) : unheard(plan, s.id) ? (
+                  <Badge tone="warn">Unknown</Badge>
+                ) : plan.status === "executing" || plan.status === "failed" ? (
                   <Badge tone="muted">Not started</Badge>
                 ) : null}
               </div>
-              {now && plan.live ? (
+              {now?.state === "waiting" ? (
+                <p className="muted small">
+                  {now.waitsFor ? `Starts after "${now.waitsFor}"` : "Starts when another one is done"}
+                </p>
+              ) : now ? (
                 <div>
                   <p className="muted small">
-                    Started <Time iso={plan.live.since} />
-                    {plan.live.log
-                      ? ""
-                      : plan.live.state === "starting"
-                        ? ", waiting for the machine to pick it up"
-                        : ""}
+                    Started <Time iso={now.since} />
+                    {now.log ? "" : now.state === "starting" ? ", waiting for the machine to pick it up" : ""}
                   </p>
-                  {plan.live.log ? <Log text={plan.live.log} follow /> : null}
+                  {now.log ? <Log text={now.log} follow /> : null}
                 </div>
               ) : null}
               <details>

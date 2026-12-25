@@ -4,10 +4,19 @@ import { HBars, type HRow } from "../charts.tsx";
 import { bytes } from "../format.ts";
 import { identity } from "../identity.tsx";
 import { useProxmoxData } from "../integrations.ts";
+import { HostLink, useLinkedRow } from "../links.tsx";
 import { useHostDetails, useHosts, useIgnoredVolumes, useSetVolumeIgnored } from "../queries.ts";
 import { Async, Empty, PageHeader } from "../ui.tsx";
 
-type Disk = { key: string; host: string; mount: string; total: number; used: number; ignored: boolean };
+type Disk = {
+  key: string;
+  host: string;
+  mount: string;
+  machine: string;
+  total: number;
+  used: number;
+  ignored: boolean;
+};
 export const LOW_SPACE = 0.85;
 export const lowSpace = (d: { total: number; used: number }): boolean => d.total > 0 && d.used / d.total >= LOW_SPACE;
 
@@ -19,6 +28,7 @@ export function StoragePage() {
   const ignoredKeys = useIgnoredVolumes();
   const setIgnored = useSetVolumeIgnored();
   const [tab, setTab] = useState<"all" | "low" | "ignored">("all");
+  const linked = useLinkedRow("disk");
   const [editing, setEditing] = useState(false);
   const [sort, setSort] = useState<"full" | "free" | "name">("full");
   const all: Disk[] = useMemo(() => {
@@ -30,6 +40,7 @@ export function StoragePage() {
         out.push({
           key: volumeKey.host(h.id, d.mount),
           host: h.name,
+          machine: h.name,
           mount: d.mount,
           total: d.totalBytes,
           used: d.usedBytes,
@@ -43,6 +54,7 @@ export function StoragePage() {
       out.push({
         key,
         host: s.storage,
+        machine: s.node,
         mount: `on ${s.node}`,
         total: s.total,
         used: s.used,
@@ -67,8 +79,13 @@ export function StoragePage() {
           : b.used / Math.max(1, b.total) - a.used / Math.max(1, a.total),
     );
   const hRows: HRow[] = rows.map((d) => ({
-    key: `${d.host}${d.mount}`,
+    key: d.key,
     name: `${d.host} ${d.mount}`,
+    label: (
+      <HostLink name={d.machine}>
+        {d.host} {d.mount}
+      </HostLink>
+    ),
     frac: d.total ? d.used / d.total : 0,
     flag: !d.ignored && lowSpace(d),
     right:
@@ -100,7 +117,7 @@ export function StoragePage() {
         {() =>
           all.length === 0 ? (
             <Empty title="No disks reported yet">
-              Disk usage appears once a host daemon reports, or Proxmox storage is configured.
+              Disk usage appears once the daemon of a machine reports, or Proxmox storage is configured.
             </Empty>
           ) : (
             <>
@@ -172,7 +189,7 @@ export function StoragePage() {
                 {rows.length === 0 ? (
                   <Empty title={tab === "ignored" ? "No ignored volumes" : "Nothing is low on space"} />
                 ) : (
-                  <HBars rows={hRows} label="Disk usage per host" />
+                  <HBars rows={hRows} label="Disk usage per machine" linked={linked} />
                 )}
               </section>
             </>

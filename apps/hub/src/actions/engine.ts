@@ -1,19 +1,24 @@
 import { randomUUID } from "node:crypto";
-import { desc, eq, and, inArray } from "drizzle-orm";
+import { desc, eq, and, gte, inArray, isNull } from "drizzle-orm";
 import { z } from "zod";
-import { AuditEntry, ExecutionResult, Plan, PlanStep, ReclaimInfo, StepResult } from "@overwatch/protocol";
+import { AuditEntry, ExecutionResult, HostInfo, Plan, PlanStep, ReclaimInfo, StepResult } from "@overwatch/protocol";
 import type { Db } from "../db/client.ts";
 import { actionPlans, auditLog, executorJobs } from "../db/schema.ts";
 import type { EventBus } from "../events.ts";
 import { Json, parseJson, toJson } from "../json.ts";
 import type { HttpClient } from "../http.ts";
+import { readSection } from "../integrations/daemons/hosts.ts";
 import { OpnWrite } from "../integrations/opnsense/index.ts";
 import { cancelPending, JOB_QUEUE_MAX_AGE_MS, JOB_WAIT_MS, updatingPi } from "../jobs.ts";
+import { compareSemver, Semver } from "../releases.ts";
+import { GUESTS_AT_ONCE, lastFailedAt } from "./guestUpdate.ts";
 import { resolveRefs } from "./refs.ts";
 import { PlanError, type Action, type ActionContext } from "./types.ts";
 
 export const PLAN_TTL_MS = 30 * 60_000;
 const JOB_POLL_MS = 2_000;
+// First daemon that runs container updates side by side; an older one takes them one by one.
+const PARALLEL_DAEMON = "0.1.9";
 
 type PlanRow = typeof actionPlans.$inferSelect;
 const Steps = z.array(PlanStep);
@@ -85,15 +90,17 @@ export function getPlan(db: Db, id: string, now: Date): Plan | null {
   const row = db.select().from(actionPlans).where(eq(actionPlans.id, id)).get();
   if (!row) return null;
   const plan = toPlan(row, now);
-  const live = liveState(db, plan);
+  const live = liveSteps(db, plan);
   return live ? { ...plan, live } : plan;
 }
 
 const LIVE_LOG = 8000;
 
-function liveState(db: Db, plan: Plan): Plan["live"] {
+function liveSteps(db: Db, plan: Plan): Plan["live"] {
   const e = plan.execution;
-  if (plan.status !== "executing" || !e) return undefined;
+  const ended = new Set(e?.steps.map((s) => s.stepId));
+  const left = plan.steps.filter((s) => !ended.has(s.id));
+  if (plan.status !== "executing" || !e || !left[0]) return undefined;
   if (waiting.has(plan.id)) {
     const front = db
       .select()
@@ -101,19 +108,28 @@ function liveState(db: Db, plan: Plan): Plan["live"] {
       .where(and(eq(actionPlans.status, "executing"), eq(actionPlans.actionId, plan.actionId)))
       .all()
       .find((p) => !waiting.has(p.id));
-    return { state: "waiting", since: e.startedAt, waitsFor: front?.title ?? null, log: "" };
+    return [{ stepId: left[0].id, state: "waiting", since: e.startedAt, waitsFor: front?.title ?? null, log: "" }];
   }
-  const job = db
-    .select()
-    .from(executorJobs)
-    .where(and(eq(executorJobs.planId, plan.id), inArray(executorJobs.status, ["queued", "assigned", "running"])))
-    .get();
-  return {
-    state: job?.status === "queued" ? "starting" : "running",
-    since: (job?.assignedAt ?? job?.createdAt)?.toISOString() ?? e.steps.at(-1)?.finishedAt ?? e.startedAt,
-    waitsFor: null,
-    log: job?.logTail.slice(-LIVE_LOG) ?? "",
-  };
+  const jobs = db.select().from(executorJobs).where(eq(executorJobs.planId, plan.id)).all();
+  return (plan.actionId === GUEST_UPDATE ? left : left.slice(0, 1)).map((step) => {
+    const req = step.request;
+    const job = jobs.find(
+      (j) => req.kind === "executor" && j.hostId === req.hostId && j.spec === JSON.stringify(req.spec),
+    );
+    const guest = guestUpdateOf(step);
+    if (guest && !job) {
+      const first = guestLine.get(guest.vmid)?.[0];
+      const waitsFor = first && first.id !== plan.id ? first.title : null;
+      return { stepId: step.id, state: "waiting", since: e.startedAt, waitsFor, log: "" };
+    }
+    return {
+      stepId: step.id,
+      state: job?.status === "queued" ? "starting" : "running",
+      since: (job?.assignedAt ?? job?.createdAt)?.toISOString() ?? e.steps.at(-1)?.finishedAt ?? e.startedAt,
+      waitsFor: null,
+      log: job?.logTail.slice(-LIVE_LOG) ?? "",
+    };
+  });
 }
 
 export function listPlans(db: Db, now: Date, limit = 50): Plan[] {
@@ -228,6 +244,83 @@ async function runExecutorStep(
   }
 }
 
+const GUEST_UPDATE = "guest.update";
+type GuestUpdate = Extract<ExecutorStep["spec"], { kind: typeof GUEST_UPDATE }>;
+const guestUpdateOf = ({ request: r }: PlanStep): GuestUpdate | null =>
+  r.kind === "executor" && r.spec.kind === GUEST_UPDATE ? r.spec : null;
+
+// Plans with an update of this container in hand, in order: the first has its turn, the others wait for it.
+const guestLine = new Map<number, Plan[]>();
+
+function machineFull(db: Db, hostId: string | null | undefined): boolean {
+  if (!hostId) return false;
+  const version = Semver.safeParse(readSection(db, hostId, "host", HostInfo)?.daemonVersion);
+  const sideBySide = version.success && compareSemver(version.data, PARALLEL_DAEMON) >= 0;
+  const open = db
+    .select({ id: executorJobs.id })
+    .from(executorJobs)
+    .where(
+      and(
+        eq(executorJobs.hostId, hostId),
+        eq(executorJobs.kind, GUEST_UPDATE),
+        inArray(executorJobs.status, ["queued", "assigned", "running"]),
+      ),
+    )
+    .all();
+  return open.length >= (sideBySide ? GUESTS_AT_ONCE : 1);
+}
+
+/** A machine that is off would otherwise let every next update wait its full time too. */
+const notPickedUp = (db: Db, hostId: string | null | undefined, since: Date): boolean =>
+  Boolean(hostId) &&
+  db
+    .select({ id: executorJobs.id })
+    .from(executorJobs)
+    .where(
+      and(
+        eq(executorJobs.hostId, hostId ?? ""),
+        eq(executorJobs.kind, GUEST_UPDATE),
+        eq(executorJobs.status, "cancelled"),
+        isNull(executorJobs.assignedAt),
+        gte(executorJobs.finishedAt, since),
+      ),
+    )
+    .get() !== undefined;
+
+/** Updates of one container take turns; different containers run side by side, as many as their machine takes at once. */
+async function runGuestUpdate(
+  ctx: ActionContext,
+  action: Action | undefined,
+  plan: Plan,
+  req: ExecutorStep,
+  { vmid, scope }: GuestUpdate,
+): Promise<{ ok: boolean; response: Json }> {
+  const line = guestLine.get(vmid) ?? [];
+  const waited = line.length > 0;
+  const since = new Date();
+  line.push(plan);
+  guestLine.set(vmid, line);
+  try {
+    return await withLock(`guest:${vmid}`, async () => {
+      // It was planned without knowing that, and once it succeeds the snapshot from before the failed one is deleted.
+      const failedAt = req.hostId ? lastFailedAt(ctx.db, req.hostId, vmid) : null;
+      if (failedAt && failedAt.getTime() >= Date.parse(plan.createdAt))
+        throw new Error(
+          "Not started: an update of this container failed after this one was planned. Look at that first, then update it again.",
+        );
+      // The one before it may have filled the disk of the container: refuses what a new plan would refuse now.
+      if (waited) await action?.plan({ vmids: [vmid], scope }, ctx);
+      while (machineFull(ctx.db, req.hostId)) await ctx.sleep(JOB_POLL_MS);
+      if (notPickedUp(ctx.db, req.hostId, since))
+        throw new Error("Not started: the machine did not pick up the updates before this one. Is it on?");
+      return runExecutorStep(ctx, plan.id, req);
+    });
+  } finally {
+    line.shift();
+    if (line.length === 0) guestLine.delete(vmid);
+  }
+}
+
 // Deploy design: a deploy is not done until the hostname answers through real DNS and real Caddy over normal TLS.
 async function runVerify(ctx: ActionContext, step: VerifyStep): Promise<{ ok: boolean; response: Json }> {
   const host = new URL(step.url).hostname;
@@ -291,11 +384,22 @@ const lockTails = new Map<string, Promise<unknown>>();
 async function withLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const run = (lockTails.get(key) ?? Promise.resolve()).catch(() => undefined).then(fn);
   lockTails.set(key, run);
+  const done = () => {
+    if (lockTails.get(key) === run) lockTails.delete(key);
+  };
+  run.then(done, done);
   return run;
 }
 
 // Marks a plan failed (unexpected error, crash recovery) and records why in its execution result.
-export function failPlan(db: Db, planId: string, message: string, now: Date): void {
+// `refused`: it never sent anything.
+export function failPlan(
+  db: Db,
+  planId: string,
+  message: string,
+  now: Date,
+  stepId: "internal" | "refused" = "internal",
+): void {
   const row = db.select().from(actionPlans).where(eq(actionPlans.id, planId)).get();
   // Only an execution in progress can fail; never overwrite a finished plan.
   if (!row || row.status !== "executing") return;
@@ -306,7 +410,7 @@ export function failPlan(db: Db, planId: string, message: string, now: Date): vo
     status: "failed",
     steps: [
       ...(prev?.steps ?? []),
-      { stepId: "internal", status: "failed", error: message, startedAt: null, finishedAt: now.toISOString() },
+      { stepId, status: "failed", error: message, startedAt: null, finishedAt: now.toISOString() },
     ],
     startedAt: prev?.startedAt ?? now.toISOString(),
     finishedAt: now.toISOString(),
@@ -367,7 +471,8 @@ export async function executePlan(
   if (ctx.env.dryRun) return runExecution(db, ctx, action, planId, opts, bus);
   // A second tap must not queue the same plan behind itself.
   if (inFlight.has(planId)) throw new PlanError("plan is already executing", 409);
-  const key = action?.id ?? planId;
+  // Container updates take turns per container instead (runGuestUpdate).
+  const key = action && action.id !== GUEST_UPDATE ? action.id : planId;
   const ahead = active.get(key) ?? 0;
   if (ahead > 0) {
     // It may take long before its turn comes: check it and mark it started now, so the page can say what it waits for.
@@ -387,7 +492,9 @@ export async function executePlan(
     return await withLock(key, () => runExecution(db, ctx, action, planId, opts, bus));
   } finally {
     inFlight.delete(planId);
-    active.set(key, (active.get(key) ?? 1) - 1);
+    const left = (active.get(key) ?? 1) - 1;
+    if (left > 0) active.set(key, left);
+    else active.delete(key);
   }
 }
 
@@ -443,7 +550,7 @@ async function runExecution(
       await assertUnchanged(action, plan, ctx);
     } catch (e) {
       if (waited) {
-        failPlan(db, planId, e instanceof Error ? e.message : String(e), ctx.now());
+        failPlan(db, planId, e instanceof Error ? e.message : String(e), ctx.now(), "refused");
         bus.emit("plan", planId, ctx.now());
       }
       throw e;
@@ -486,11 +593,7 @@ async function runExecution(
 
   let failed = false;
   try {
-    for (const step of plan.steps) {
-      if (failed) {
-        results.push({ stepId: step.id, status: "skipped", startedAt: null, finishedAt: null });
-        continue;
-      }
+    const runStep = async (step: PlanStep): Promise<void> => {
       const t0 = ctx.now().toISOString();
       const req = step.request;
       try {
@@ -538,7 +641,13 @@ async function runExecution(
             finishedAt: ctx.now().toISOString(),
           });
         } else {
-          const r = req.kind === "verify" ? await runVerify(ctx, req) : await runExecutorStep(ctx, planId, req);
+          const guest = guestUpdateOf(step);
+          const r =
+            req.kind === "verify"
+              ? await runVerify(ctx, req)
+              : guest
+                ? await runGuestUpdate(ctx, action, plan, req, guest)
+                : await runExecutorStep(ctx, planId, req);
           responses.set(step.id, r.response);
           if (!r.ok) failed = true;
           results.push({
@@ -561,7 +670,15 @@ async function runExecution(
         });
       }
       if (!dryRun) persist("running", null);
-    }
+    };
+    // Containers have nothing to do with each other: they update side by side, and one that fails stops no other.
+    // allSettled: a step whose result could not be saved is saved with the others at the end.
+    if (!dryRun && plan.actionId === GUEST_UPDATE) await Promise.allSettled(plan.steps.map(runStep));
+    else
+      for (const step of plan.steps) {
+        if (failed) results.push({ stepId: step.id, status: "skipped", startedAt: null, finishedAt: null });
+        else await runStep(step);
+      }
   } catch (e) {
     // Anything unexpected must still leave a terminal, visible state.
     failPlan(db, planId, e instanceof Error ? e.message : String(e), ctx.now());

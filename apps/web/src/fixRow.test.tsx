@@ -140,7 +140,7 @@ describe("a row that can be solved on the spot", () => {
       url: `/api/actions/plans/${plan().id}/execute`,
       body: { confirmation: "update 2 containers" },
     });
-    expect(await screen.findByText("Updating, 1 of 2")).toBeInTheDocument();
+    expect(await screen.findByText("Updating, 0 of 2 done")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Update" })).toBeNull();
   });
 
@@ -249,10 +249,10 @@ describe("a row that can be solved on the spot", () => {
       startedAt: iso(0),
       finishedAt: null,
     };
-    const live = { state: "starting" as const, since: iso(0), waitsFor: null, log: "" };
+    const live = [{ stepId: "update-102", state: "starting" as const, since: iso(0), waitsFor: null, log: "" }];
     const plans = [plan({ status: "executing", execution, live })];
     const qc = show(APPS, plans);
-    expect(await screen.findByText("Waiting for the machine to pick it up, 1 of 2")).toBeInTheDocument();
+    expect(await screen.findByText("Waiting for the machine to pick it up, 0 of 2 done")).toBeInTheDocument();
     plans.length = 0;
     await qc.invalidateQueries({ queryKey: ["plans"] });
     const button = await screen.findByRole("button", { name: "Update" });

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router";
 import { IgnoreVolumeRequest, type HostDetail, type HostSummary } from "@overwatch/protocol";
 import { StoragePage } from "./pages/Storage.tsx";
 
@@ -79,10 +80,12 @@ describe("storage page", () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <StoragePage />
+        <MemoryRouter>
+          <StoragePage />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
-    expect(await screen.findByText("mbp /")).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "mbp /" })).toHaveAttribute("href", "/hosts/h1");
     expect(screen.queryByText("mbp /Volumes/Rex")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Low space 0/ })).toBeInTheDocument();
 

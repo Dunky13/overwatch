@@ -80,7 +80,10 @@ cluster last. A Pi that is off does it when it is next on. It needs daemon 0.1.7
 - Do not shut down the NAS during an update: the Pi would wait for its disk, and an emergency shutdown of the cluster waits
   for the Pi.
 - **Failed or cut off:** the Cluster page shows the log and "Try again", which first finishes what was cut off.
-- New golden image: update it too when you want new Pis to start current.
+- **Package versions** below it shows which packages the Pis have in different versions, and which Pis are behind. It needs daemon
+  0.1.8; while a Pi is on, its list is at most 6 hours old, and it is made again after each update; a Pi that is off counts with its last one. A package that only some Pis have does not count.
+  The golden image is not in the comparison.
+- New golden image: update it too when you want new Pis to start current. Keep the old snapshot: the existing Pis are clones of it.
 
 ## Enable the executor on the PVE host
 
@@ -122,7 +125,7 @@ New containers, container updates and Wake-on-LAN need daemon **0.1.5** or newer
 ### What a launch does and guards against
 
 - Execution re-reads Proxmox, Kea, Unbound and Caddy and **refuses to run** (409, nothing written) if the
-  allocation or any record changed since the plan; executions of the same action never overlap, so two plans
+  allocation or any record changed since the plan; executions of the same action never overlap (container updates aside), so two plans
   cannot take the same CTID. Create a new plan after a refusal.
 - The install job carries a deadline and is cancelled if the hub gives up (or if no daemon picks it up within
   15 minutes), so a plan that ended as failed never runs later. A hub restart marks interrupted executions

@@ -130,6 +130,19 @@ const routes = {
 };
 
 describe("collectBackups", () => {
+  it("does not let one container's good backup hide a job that failed on others", async () => {
+    const tasks = (at: string) => ({
+      ...routes,
+      "/nodes/pve/tasks": {
+        data: [task("UPID:job2", "", "2026-12-15T03:20:00Z", "job errors"), task("UPID:one", "102", at, "OK")],
+      },
+    });
+    const last = async (at: string) =>
+      (await collectBackups(stub(tasks(at)), up("pve"), [100, 101, 102], new Map())).lastRuns.map((r) => r.upid);
+    expect(await last("2026-12-16T02:01:00Z")).toEqual(["UPID:job2"]);
+    expect(await last("2026-12-30T02:01:00Z")).toEqual(["UPID:one"]); // long ago: the job no longer runs like that
+  });
+
   it("resolves jobs, job state per guest, results with storage, and the last run per node", async () => {
     const b = await collectBackups(stub(routes), up("pve"), [100, 101, 102, 103], new Map());
     expect(b.jobs).toEqual([
@@ -182,9 +195,9 @@ describe("collectBackups", () => {
       { vmid: 103, lastOkAt: null, lastOkStorage: null, lastAttempt: null, job: "none", known: true },
     ]);
     expect(b.historySince).toBe("2026-12-01T03:29:00.000Z");
-    // The newest run counts, whatever it covered: Proxmox gives a one-guest job run that guest's id too.
+    // One guest's good backup a day later does not make up for a job that failed on another.
     expect(b.lastRuns).toEqual([
-      { node: "pve", upid: "UPID:one", ok: true, status: "WARNINGS: 1", endedAt: "2026-12-16T02:01:00.000Z" },
+      { node: "pve", upid: "UPID:job2", ok: false, status: "job errors", endedAt: "2026-12-15T03:20:00.000Z" },
     ]);
     expect(b.errors).toEqual([]);
   });
@@ -250,6 +263,7 @@ describe("collectBackups", () => {
     const b = await collectBackups(
       stub({
         ...routes,
+        "/nodes/pve/tasks": { data: [task("UPID:job1", "", "2026-12-01T03:30:00Z", "OK")] },
         "/nodes/dell/tasks": { data: [task("UPID:dell", "200", "2026-12-16T03:10:00Z", "job errors")] },
         "/nodes/dell/tasks/UPID%3Adell/log": log("ERROR: Backup of VM 200 failed - storage offline"),
       }),
@@ -408,6 +422,8 @@ describe("backup attention", () => {
     expect(items.map((i) => [i.id, i.title, i.detail])).toEqual([
       ["backups-guest-failed", "The last backup of 1 container or VM failed", "grafana"],
     ]);
+    // One container: its own page, not the list.
+    expect(items[0]?.source.href).toBe("/homelab/guests/100");
     // A failure older than the stale window is left to the stale item.
     const old = attention({
       backups: backups({ guests: [{ ...g(100, ago(2)), lastAttempt: { at: ago(30), ok: false } }] }),

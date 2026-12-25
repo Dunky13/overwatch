@@ -1,5 +1,5 @@
 import { and, eq, gte, sql } from "drizzle-orm";
-import { agentStateBucket, repoPath, type DaemonReport } from "@overwatch/protocol";
+import { jobWaiting, repoPath, type DaemonReport } from "@overwatch/protocol";
 import type { Db } from "../../db/client.ts";
 import {
   daemonSections,
@@ -73,11 +73,7 @@ export function deriveMetrics(
   if (report.agentQueue?.ok) {
     const jobs = report.agentQueue.jobs;
     add("agent.queue.running", hostId, jobs.filter((j) => j.kind !== "lease" && j.state === "running").length);
-    add(
-      "agent.queue.waiting",
-      hostId,
-      jobs.filter((j) => j.kind !== "lease" && agentStateBucket(j.state) === "waiting").length,
-    );
+    add("agent.queue.waiting", hostId, jobs.filter((j) => j.kind !== "lease" && jobWaiting(j)).length);
     for (const j of jobs) {
       if (j.startedAt && j.submittedAt)
         add(

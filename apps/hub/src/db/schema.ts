@@ -341,3 +341,13 @@ export const appReleases = sqliteTable("app_releases", {
   url: text("url"),
   checkedAt: ts("checked_at").notNull(),
 });
+
+// Caddy routes Overwatch switched off because their container stopped; they go on again when it runs.
+export const heldRoutes = sqliteTable("held_routes", {
+  uuid: text("uuid").primaryKey(), // the Caddy handler
+  vmid: integer("vmid").notNull(),
+  name: text("name").notNull(), // another container may take over the ID
+  // switching: written before the switch, so a restart in between leaves a trace. off: switched off by Overwatch.
+  // owner: switched on by hand since, so what happens to it next is no longer Overwatch's to undo.
+  state: text("state", { enum: ["switching", "off", "owner"] }).notNull(),
+});

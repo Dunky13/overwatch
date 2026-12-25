@@ -9,12 +9,33 @@ import { useCreatePlan, useExecutePlan, useHomelab, useOverview, usePlan, usePla
 import { useToast } from "./toast.tsx";
 import { Loading, Time } from "./ui.tsx";
 
-/** The newest real run of an action. Of several that were started, the oldest one runs and the others wait for it. */
+/** The newest real run of an action. Of several that were started, the oldest: the others may wait for it. */
 export function lastRun(plans: Plan[], is: (p: Plan) => boolean): Plan | undefined {
   const runs = plans.filter((p) => is(p) && p.execution && !p.execution.dryRun);
   return runs.findLast((p) => p.status === "executing") ?? runs[0];
 }
-export const LAST_RUN_MS = 86_400_000;
+const LAST_RUN_MS = 86_400_000;
+
+/** Runs that failed today with a step that no run did after that. */
+export function notDoneSince(plans: Plan[]): Plan[] {
+  const result = (p: Plan, stepId: string) => p.execution?.steps.find((r) => r.stepId === stepId);
+  return plans.filter((p) => {
+    const end = p.execution?.finishedAt;
+    if (p.status !== "failed" || !recent(end)) return false;
+    return p.steps.some((s) => {
+      const r = result(p, s.id);
+      if (r?.status === "ok") return false;
+      const failedAt = Date.parse(r?.finishedAt ?? end);
+      const doneLater = (n: Plan) =>
+        n.steps.some((x) => {
+          const done = result(n, x.id);
+          const same = JSON.stringify(x.request) === JSON.stringify(s.request);
+          return same && done?.status === "ok" && Date.parse(done.finishedAt ?? "") > failedAt;
+        });
+      return !plans.some(doneLater);
+    });
+  });
+}
 
 type Fix = {
   /** On the row, in the question and on the button that starts it. */
@@ -193,14 +214,16 @@ export function FixRow({ id, row }: { id: string; row: (now: ReactNode, linkOnly
   if (runningId) {
     const total = run?.steps.length ?? 0;
     const done = run?.execution?.steps.length ?? 0;
-    const step = total > 1 ? `, ${Math.min(done + 1, total)} of ${total}` : "";
+    const step = total > 1 ? `, ${done} of ${total} done` : "";
+    const states = run?.live?.map((l) => l.state) ?? [];
+    const waits = run?.live?.find((l) => l.waitsFor)?.waitsFor;
     return (
       <div className="fix-row">
         {row(
           <span role="status">
-            {run?.live?.state === "waiting"
-              ? `Waits for "${run.live.waitsFor ?? "another run"}"`
-              : run?.live?.state === "starting"
+            {states.length > 0 && states.every((s) => s === "waiting")
+              ? `Waits for ${waits ? `"${waits}"` : "another run"}`
+              : states.includes("starting") && !states.includes("running")
                 ? `Waiting for the machine to pick it up${step}`
                 : `${fix.running}${step}`}
           </span>,
@@ -221,8 +244,12 @@ export function FixRow({ id, row }: { id: string; row: (now: ReactNode, linkOnly
         )}
       </div>
     );
-  const ended = last?.execution?.finishedAt;
-  const failed = last?.status === "failed" && recent(ended) ? last : null;
+  const failed =
+    fix.actionId === "guest.update"
+      ? notDoneSince(plans.filter((p) => p.actionId === fix.actionId && fix.same.safeParse(p.input).success))[0]
+      : last?.status === "failed" && recent(last.execution?.finishedAt)
+        ? last
+        : undefined;
   // The answer can get lost while the hub runs the plan: then the plan says how it went.
   const refused = exec.isError && !plans.some((p) => p.id === exec.variables.planId && p.execution);
   return (
@@ -232,7 +259,7 @@ export function FixRow({ id, row }: { id: string; row: (now: ReactNode, linkOnly
           <span role="alert">Not started. {errorMessage(exec.error)}</span>
         ) : failed ? (
           <>
-            The last try stopped <Time iso={ended} />.
+            The last try failed <Time iso={failed.execution?.finishedAt ?? null} />.
           </>
         ) : null,
       )}

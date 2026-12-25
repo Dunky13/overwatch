@@ -3,6 +3,7 @@ import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { TraceList } from "@overwatch/protocol";
 import { api } from "../api.ts";
 import { tokens } from "../format.ts";
+import { HostLink, ProjectLink } from "../links.tsx";
 import { projectName } from "../threadStats.ts";
 import { Async, Badge, Empty, PageHeader, Section, Time } from "../ui.tsx";
 
@@ -58,14 +59,14 @@ export function TracesPage() {
                   {first?.retentionDays} days
                 </summary>
                 {pipeline.length === 0 ? (
-                  <Empty title="No host has sent traces yet">
-                    Hosts send them once their daemon is 0.1.4 or newer.
+                  <Empty title="No machine has sent traces yet">
+                    Machines send them once their daemon is 0.1.4 or newer.
                   </Empty>
                 ) : (
-                  <table className="rtable" aria-label="Trace capture per host">
+                  <table className="rtable" aria-label="Trace capture per machine">
                     <thead>
                       <tr>
-                        <th scope="col">Host</th>
+                        <th scope="col">Machine</th>
                         <th scope="col">Capture</th>
                         <th scope="col">Requests 24 h</th>
                         <th scope="col">Tokens 24 h</th>
@@ -76,8 +77,8 @@ export function TracesPage() {
                     <tbody>
                       {pipeline.map((p) => (
                         <tr key={p.hostId}>
-                          <th scope="row" data-label="Host">
-                            {p.hostName}
+                          <th scope="row" data-label="Machine">
+                            <HostLink name={p.hostName}>{p.hostName}</HostLink>
                           </th>
                           <td data-label="Capture">
                             <div>
@@ -140,7 +141,7 @@ export function TracesPage() {
                             <div>
                               <Time iso={t.at} />
                               <span className="muted small block">
-                                {t.hostName} ·{" "}
+                                <HostLink name={t.hostName}>{t.hostName}</HostLink> ·{" "}
                                 <button
                                   type="button"
                                   className="linkish"
@@ -158,7 +159,11 @@ export function TracesPage() {
                               <span className="muted small block">{t.source}</span>
                             </div>
                           </td>
-                          <td data-label="Project">{projectName(t.project)}</td>
+                          <td data-label="Project">
+                            <ProjectLink hostId={t.hostId} project={t.project}>
+                              {projectName(t.project)}
+                            </ProjectLink>
+                          </td>
                           <td data-label="Tokens in / out" className="mono">
                             <div>
                               {tokens(t.inputTokens + t.cacheReadTokens + t.cacheWriteTokens)} /{" "}
@@ -259,7 +264,7 @@ function Filters({
         set("q", text.trim());
       }}
     >
-      {pick("host", "Host", hosts)}
+      {pick("host", "Machine", hosts)}
       {pick(
         "project",
         "Project",

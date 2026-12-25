@@ -98,6 +98,43 @@ async function readConfigs(client: HttpClient, guests: Guest[]): Promise<void> {
   await Promise.all(Array.from({ length: CONFIG_CONCURRENCY }, worker));
 }
 
+/** Proxmox leaves the name out while it cannot read a guest; this stands in for it. */
+export const unnamed = (type: string, vmid: number): string => `${type}-${vmid}`;
+
+const toGuests = (resources: z.infer<typeof ProxmoxResources>): Guest[] =>
+  resources.data.flatMap((r): Guest[] => {
+    const type = r.type === "qemu" ? "qemu" : r.type === "lxc" ? "lxc" : null;
+    return type && r.vmid !== undefined && r.node
+      ? [
+          {
+            vmid: r.vmid,
+            type,
+            name: r.name ?? unnamed(type, r.vmid),
+            node: r.node,
+            status: r.status ?? "unknown",
+            template: r.template === 1,
+            cpu: r.cpu,
+            maxcpu: r.maxcpu,
+            mem: r.mem,
+            maxmem: r.maxmem,
+            disk: r.disk,
+            maxdisk: r.maxdisk,
+            netin: r.netin,
+            netout: r.netout,
+            uptime: r.uptime,
+            tags: (r.tags ?? "").split(/[;,]/).filter(Boolean),
+          },
+        ]
+      : [];
+  });
+
+/** All containers and VMs with their network settings, read now. */
+export async function readGuests(client: HttpClient): Promise<Guest[]> {
+  const guests = toGuests(await client.get("/cluster/resources", ProxmoxResources, { type: "vm" }));
+  await readConfigs(client, guests);
+  return guests;
+}
+
 export const proxmox = defineIntegration({
   id: "proxmox",
   name: "Proxmox VE",
@@ -134,31 +171,7 @@ export const proxmox = defineIntegration({
         .then((r) => r.data)
         .catch(() => null),
     ]);
-    const guests = resources.data.flatMap((r): Guest[] => {
-      const type = r.type === "qemu" ? "qemu" : r.type === "lxc" ? "lxc" : null;
-      return type && r.vmid !== undefined && r.node
-        ? [
-            {
-              vmid: r.vmid,
-              type,
-              name: r.name ?? `${r.type}-${r.vmid}`,
-              node: r.node,
-              status: r.status ?? "unknown",
-              template: r.template === 1,
-              cpu: r.cpu,
-              maxcpu: r.maxcpu,
-              mem: r.mem,
-              maxmem: r.maxmem,
-              disk: r.disk,
-              maxdisk: r.maxdisk,
-              netin: r.netin,
-              netout: r.netout,
-              uptime: r.uptime,
-              tags: (r.tags ?? "").split(/[;,]/).filter(Boolean),
-            },
-          ]
-        : [];
-    });
+    const guests = toGuests(resources);
     await readConfigs(client, guests);
     // Backup status is extra: if it cannot be read, the rest of the snapshot still stands and Attention says so.
     let backupsError: string | undefined;

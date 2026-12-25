@@ -1,9 +1,10 @@
 import { Kpi, KpiRow } from "../kpi.tsx";
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import type { z } from "zod";
 import type { SkillList, SkillState, SkillView } from "@overwatch/protocol";
 import { shortPath } from "../format.ts";
+import { HostLink, OnlyHost } from "../links.tsx";
 import { useSkills } from "../queries.ts";
 import { Async, Badge, Empty, PageHeader, Section } from "../ui.tsx";
 
@@ -100,7 +101,13 @@ export function SkillsPage() {
   const [onlyDup, setOnlyDup] = useState(false);
   const [onlyUnused, setOnlyUnused] = useState(false);
   const [sort, setSort] = useState<"name" | "used">("name");
-  const entries = useMemo(() => bySkill(q.data?.skills ?? []), [q.data]);
+  const host = useSearchParams()[0].get("host");
+  const skills = useMemo(
+    () => (q.data?.skills ?? []).filter((s) => host === null || s.hostId === host),
+    [q.data, host],
+  );
+  const entries = useMemo(() => bySkill(skills), [skills]);
+  const doubles = entries.filter((e) => e.copies > 1).length;
   const usage = useMemo(() => new Map(entries.map((e) => [e.key, usageOf(e, q.data?.usage ?? [])])), [entries, q.data]);
   const uses = (e: SkillEntry) => usage.get(e.key) ?? { last30d: 0, lastUsed: null };
   const groups = useMemo(() => {
@@ -123,25 +130,28 @@ export function SkillsPage() {
     <>
       <PageHeader
         title="Skills"
-        lede="Each skill once, under the ecosystem that holds its real folder, with every place it is linked from. Duplicates are separate copies of one name on a host."
+        lede="Each skill once, under the ecosystem that holds its real folder, with every place it is linked from. Duplicates are separate copies of one name on a machine."
       />
+      <OnlyHost id={host} all="/skills" />
       <Async q={q} label="Loading skills">
-        {(d) => (
+        {() => (
           <>
             <KpiRow label="Skills summary">
-              <Kpi icon="skill" label="Skills" value={entries.length} caption="by name, per host" />
+              <Kpi icon="skill" label="Skills" value={entries.length} caption="by name, per machine" />
               <Kpi
                 icon="list"
                 label="Folders"
-                value={new Set(d.skills.map((s) => `${s.hostId}:${s.realPath}`)).size}
+                value={new Set(skills.map((s) => `${s.hostId}:${s.realPath}`)).size}
                 caption="real skill folders"
               />
               <Kpi
                 icon="alert"
                 label="Duplicates"
-                value={d.duplicates.length}
+                pressed={onlyDup}
+                onPress={() => setOnlyDup(!onlyDup)}
+                value={doubles}
                 caption="same name, different path"
-                tone={d.duplicates.length ? "warn" : undefined}
+                tone={doubles ? "warn" : undefined}
               />
             </KpiRow>
             <section className="hero" aria-labelledby="sk-t">
@@ -149,13 +159,13 @@ export function SkillsPage() {
                 <h2 id="sk-t">By ecosystem</h2>
               </div>
               <ul className="share-bars">
-                {[...Map.groupBy(d.skills, (s) => s.scope)]
+                {[...Map.groupBy(skills, (s) => s.scope)]
                   .toSorted((a, b) => b[1].length - a[1].length)
                   .map(([scope, list]) => (
                     <li key={scope}>
                       <span>{SCOPE_LABEL[scope]}</span>
                       <span className="share-track" role="img" aria-label={`${list.length} skills`}>
-                        <span style={{ width: `${(list.length / Math.max(1, d.skills.length)) * 100}%` }} />
+                        <span style={{ width: `${(list.length / Math.max(1, skills.length)) * 100}%` }} />
                       </span>
                       <b className="mono small">{list.length}</b>
                     </li>
@@ -174,7 +184,7 @@ export function SkillsPage() {
               </label>
               <label className="check">
                 <input type="checkbox" checked={onlyDup} onChange={(e) => setOnlyDup(e.target.checked)} /> Only
-                duplicates ({d.duplicates.length})
+                duplicates ({doubles})
               </label>
               <label className="check">
                 <input type="checkbox" checked={onlyUnused} onChange={(e) => setOnlyUnused(e.target.checked)} /> Unused
@@ -188,7 +198,7 @@ export function SkillsPage() {
                 </select>
               </label>
             </div>
-            {d.skills.length === 0 ? (
+            {skills.length === 0 ? (
               <Empty title="No skills reported">Enable the skills collector in overwatchd.</Empty>
             ) : groups.length === 0 ? (
               <Empty title="No skills match" />
@@ -210,7 +220,9 @@ export function SkillsPage() {
                           <tr key={key} className={copies > 1 ? "row-dup" : undefined}>
                             <th scope="row" data-label="Skill">
                               {s.name} {copies > 1 ? <Badge tone="warn">{`${copies} copies`}</Badge> : null}
-                              <span className="muted small block">{s.hostName}</span>
+                              <span className="muted small block">
+                                <HostLink name={s.hostName}>{s.hostName}</HostLink>
+                              </span>
                               <span className="small block">
                                 {(() => {
                                   const u = uses(entry);

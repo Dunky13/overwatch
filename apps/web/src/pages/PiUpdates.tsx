@@ -1,6 +1,7 @@
 import { useEffect } from "react";
-import type { PiUpdate } from "@overwatch/protocol";
+import type { PackageDrift, PiUpdate } from "@overwatch/protocol";
 import { errorMessage } from "../api.ts";
+import { HostLink } from "../links.tsx";
 import { PlanButton } from "../planButton.tsx";
 import { useCancelPiUpdate, usePiUpdates } from "../queries.ts";
 import { useToast } from "../toast.tsx";
@@ -65,7 +66,9 @@ function Row({ p }: { p: PiUpdate }) {
   return (
     <li className="row update-row pi-row">
       <span className="row-main">
-        <strong>{p.name}</strong>
+        <HostLink name={p.name}>
+          <strong>{p.name}</strong>
+        </HostLink>
         <span className="muted small">
           {p.online ? "on" : p.asleep ? "off" : "not answering"}
           {p.controlPlane ? ", runs the cluster" : ""}
@@ -127,6 +130,69 @@ function Row({ p }: { p: PiUpdate }) {
   );
 }
 
+/** Each Pi installs its own updates, so their packages can grow apart. */
+function Drift({ drift }: { drift: PackageDrift }) {
+  const { compared, notCompared, shared, packages } = drift;
+  const behind = compared.filter((p) => p.behind > 0).toSorted((a, b) => b.behind - a.behind);
+  return (
+    <>
+      <h3>Package versions</h3>
+      {compared.length < 2 ? (
+        <p className="muted">Nothing to compare yet: at least two Pis must have sent their package list.</p>
+      ) : packages.length === 0 ? (
+        <p>
+          <Badge tone="ok">The same</Badge> on {compared.map((p) => p.name).join(", ")} ({shared} packages compared).
+        </p>
+      ) : (
+        <>
+          <p>
+            <Badge tone="info">
+              {packages.length} of {shared} packages differ
+            </Badge>{" "}
+            Older versions on {behind.map((p) => `${p.name} (${p.behind})`).join(", ")}.
+          </p>
+          <details>
+            <summary>Which packages</summary>
+            <table className="rtable" aria-label="Packages with different versions">
+              <thead>
+                <tr>
+                  <th scope="col">Package</th>
+                  <th scope="col">Versions, newest first</th>
+                </tr>
+              </thead>
+              <tbody>
+                {packages.map((p) => (
+                  <tr key={p.name}>
+                    <th scope="row" data-label="Package">
+                      {p.name}
+                    </th>
+                    <td data-label="Versions">
+                      <div>
+                        {p.versions.map((v) => (
+                          <span key={v.version} className="block">
+                            <span className="mono">{v.version}</span>{" "}
+                            <span className="muted small">on {v.on.join(", ")}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        </>
+      )}
+      {notCompared.length > 0 ? (
+        <p className="muted small">
+          Not compared, no current package list: {notCompared.join(", ")}. That takes daemon 0.1.8 or newer and a check
+          for updates.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /** Package updates of the Raspberry Pis themselves. Each has its own system, so each one installs them itself. */
 export function PiUpdates() {
   const q = usePiUpdates();
@@ -138,7 +204,7 @@ export function PiUpdates() {
   return (
     <Section title="System updates" id="updates">
       <Async q={q}>
-        {({ pis }) => {
+        {({ pis, drift }) => {
           // A Pi that is off has nothing to show unless an update is waiting for it or went wrong.
           const quiet = pis.filter((p) => p.asleep && !inHand(p) && p.job?.state !== "failed");
           const listed = pis.filter((p) => !quiet.includes(p));
@@ -178,6 +244,7 @@ export function PiUpdates() {
                 Each Pi has its own system, so each one installs its own updates, one Pi at a time. A kernel that comes
                 from the network stays as it is. You see the plan first.
               </p>
+              {pis.length > 1 ? <Drift drift={drift} /> : null}
             </>
           );
         }}

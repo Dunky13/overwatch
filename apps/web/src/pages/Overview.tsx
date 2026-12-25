@@ -2,19 +2,11 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import type { AttentionItem, Overview, Severity } from "@overwatch/protocol";
 import { Icon } from "../icons.tsx";
-import {
-  gatewayUp,
-  restingNodes,
-  useForgesData,
-  useK3sData,
-  useOpnsenseData,
-  useProxmoxData,
-} from "../integrations.ts";
+import { gatewayUp, restingNodes, useK3sData, useOpnsenseData, useProxmoxData } from "../integrations.ts";
 import { Kpi, KpiRow, Ring, SegMeter } from "../kpi.tsx";
 import { plural } from "../format.ts";
 import { FIXABLE, FixRow } from "../fixRow.tsx";
 import { WhatsGoingOn } from "../goingOn.tsx";
-import { DiscoveredStrip } from "../onboarding.tsx";
 import { useHosts, useOverview } from "../queries.ts";
 import {
   agentCommand,
@@ -30,7 +22,7 @@ import { Async, CopyButton, Empty, PageHeader, Section } from "../ui.tsx";
 const RANK: Record<Severity, number> = { critical: 0, warn: 1, info: 2 };
 const SEV_GLYPH: Record<Severity, string> = { critical: "■", warn: "▲", info: "◆" };
 const SOURCE_LABEL: Record<AttentionItem["source"]["type"], string> = {
-  host: "Host",
+  host: "Machine",
   project: "Project",
   integration: "Integration",
   thread: "LLM thread",
@@ -65,7 +57,8 @@ const subject = (title: string) =>
     .replace(/^(Agent job failed: |k3s node )/, "")
     .split(/: | \(copy | has no remote| stopped reporting| is not ready/)[0] ?? title;
 
-export function together(items: AttentionItem[]): AttentionItem[] {
+/** `host`: on the page of one machine, whose rows open the lists narrowed to it. */
+export function together(items: AttentionItem[], host?: string): AttentionItem[] {
   return items.flatMap((it) => {
     const row = TOGETHER[it.kind];
     const same = items.filter((i) => i.kind === it.kind);
@@ -80,7 +73,10 @@ export function together(items: AttentionItem[]): AttentionItem[] {
         severity: rankAttention(same)[0]?.severity ?? it.severity,
         title: row.title(same.length, names.length),
         detail: `${names.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more` : ""}`,
-        source: { ...it.source, href: row.href },
+        source: {
+          ...it.source,
+          href: host ? `${row.href}${row.href.includes("?") ? "&" : "?"}host=${encodeURIComponent(host)}` : row.href,
+        },
       },
     ];
   });
@@ -91,22 +87,25 @@ export function together(items: AttentionItem[]): AttentionItem[] {
 // What runs and what just finished stands right under it.
 const ATTN_SHOWN = 5;
 
+/** The page of one thing, showing only its own items. */
+export type Own = {
+  /** Where its address starts: a row that would link back to it is no link. */
+  page: string;
+  /** A machine groups its loose ends as Home does; a project shows each one. */
+  host?: string;
+  /** What to do about an item, next to its row. */
+  act?: (it: AttentionItem) => ReactNode;
+};
+
 // What is wrong and, under it, the detail: a tooltip would hide that from touch screens.
-// On a project's own page its items stay apart, and do not link back to that page.
-export function AttentionList({
-  items,
-  action,
-  onProject = false,
-}: {
-  items: AttentionItem[];
-  action?: ReactNode;
-  onProject?: boolean;
-}) {
+export function AttentionList({ items, action, own }: { items: AttentionItem[]; action?: ReactNode; own?: Own }) {
   const [all, setAll] = useState(false);
   if (items.length === 0) return <Empty title="Nothing needs you right now" />;
-  const ranked = rankAttention(onProject ? items : together(items));
-  // What has its button here is not folded away, however small it is.
-  const rest = ranked.slice(ATTN_SHOWN).filter((i) => !FIXABLE.has(i.id));
+  const ranked = rankAttention(own && !own.host ? items : together(items, own?.host));
+  // What has its button here is not folded away, however small it is, nor a pairing code, which expires in an hour.
+  const rest = ranked
+    .slice(ATTN_SHOWN)
+    .filter((i) => !FIXABLE.has(i.id) && i.kind !== "pairing-pending" && !own?.act?.(i));
   const notes = rest.filter((i) => i.severity === "info").length;
   const more = [rest.length - notes ? `${rest.length - notes} more` : null, notes ? plural(notes, "note") : null]
     .filter((x) => x !== null)
@@ -145,15 +144,25 @@ export function AttentionList({
                 />
               </li>
             );
+          const act = own?.act?.(it);
+          const row =
+            own && it.source.href.startsWith(own.page) ? (
+              <div className={`attn-row sev-${it.severity}`}>{inner()}</div>
+            ) : (
+              <Link to={it.source.href} className={`attn-row sev-${it.severity}`}>
+                {inner()}
+                <Icon name="chevron" size={12} />
+              </Link>
+            );
           return (
             <li key={it.id}>
-              {onProject && it.source.href.startsWith("/projects?") ? (
-                <div className={`attn-row sev-${it.severity}`}>{inner()}</div>
+              {act ? (
+                <div className="fix-row">
+                  {row}
+                  {act}
+                </div>
               ) : (
-                <Link to={it.source.href} className={`attn-row sev-${it.severity}`}>
-                  {inner()}
-                  <Icon name="chevron" size={12} />
-                </Link>
+                row
               )}
             </li>
           );
@@ -289,21 +298,13 @@ export function FixWithAgent({
 }
 
 /** What needs you, with the way to hand it to an agent. */
-export function Attention({
-  items,
-  onProject,
-  silent,
-}: {
-  items: AttentionItem[];
-  onProject?: boolean;
-  silent?: ReadonlySet<string>;
-}) {
+export function Attention({ items, own, silent }: { items: AttentionItem[]; own?: Own; silent?: ReadonlySet<string> }) {
   const [fixing, setFixing] = useState(false);
   return (
     <section aria-label="Needs attention">
       <AttentionList
         items={items}
-        onProject={onProject}
+        own={own}
         action={
           fixing || forAgent(items).length > 0 ? (
             <button
@@ -333,18 +334,18 @@ export function headline(items: AttentionItem[]): string {
   return items.length ? "All good, with a few notes" : "All good";
 }
 
-// The rest of the picture: one tile per part you have, each opening its page.
+// The rest of the picture: one tile per part you have, each opening its page. What has its own row in the list when
+// something is up with it (failing CI, uncommitted work, a new machine) has no tile.
 function Tiles({ o }: { o: Overview }) {
   const s = o.summary;
   const pve = useProxmoxData();
   const opn = useOpnsenseData();
   const k3s = useK3sData();
-  const forges = useForgesData();
   const worst = s.fullestDisk;
   const used = worst?.percent ?? 0;
   // Machines that were switched off on purpose are not missing.
   const awake = s.hostsTotal - s.hostsAsleep;
-  const diskTone = used >= 90 ? "bad" : used >= 85 ? "warn" : "ok";
+  const diskTone = used > 95 ? "bad" : used > 85 ? "warn" : "ok";
   const guests = pve.data?.guests.filter((g) => !g.template);
   const running = guests?.filter((g) => g.status === "running").length ?? 0;
   const gw = opn.data?.gateways[0];
@@ -355,8 +356,6 @@ function Tiles({ o }: { o: Overview }) {
   const pveOld = old("Proxmox", pve);
   const opnOld = old("OPNsense", opn);
   const k3sOld = old("Cluster", k3s);
-  const failedForges = forges.data?.forges.filter((f) => f.error).map((f) => f.name) ?? [];
-  const forgesOld = failedForges.length > 0 ? `${failedForges.join(", ")} not read` : old("Forges", forges);
   const ready = nodes?.filter((n) => n.ready).length ?? 0;
   const resting = restingNodes(nodes ?? [], useHosts().data?.hosts ?? []).size;
   const expected = (nodes?.length ?? 0) - resting;
@@ -441,24 +440,6 @@ function Tiles({ o }: { o: Overview }) {
         caption={`${s.queueWaiting} waiting`}
         to="/queue"
       />
-      {forges.data ? (
-        <Kpi
-          icon="ci"
-          label="Failing CI"
-          value={s.failingCi}
-          caption={forgesOld ?? plural(s.openPrs, "open pull request")}
-          to="/dev"
-          tone={s.failingCi ? "bad" : forgesOld ? "warn" : undefined}
-        />
-      ) : null}
-      <Kpi
-        icon="folder"
-        label="Uncommitted work"
-        value={s.projectsDirty}
-        unit={`/ ${s.projectsTotal}`}
-        caption="projects"
-        to="/projects?filter=dirty"
-      />
     </KpiRow>
   );
 }
@@ -476,7 +457,6 @@ export function OverviewPage() {
               changed.
             </p>
           ) : null}
-          <DiscoveredStrip />
           <div className="home">
             <div>
               <Attention items={o.attention} />

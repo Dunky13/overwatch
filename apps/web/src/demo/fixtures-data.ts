@@ -1,5 +1,5 @@
 // Generated time series, usage, traces and the remaining small fixtures of the demo.
-import type { z } from "zod";
+import { z } from "zod";
 import type {
   ActionList,
   ActivityList,
@@ -30,8 +30,11 @@ import {
   hostDetails,
   hostSummaries,
   projects,
+  projectAt,
   rng,
 } from "./fixtures.ts";
+
+import { proxmox } from "./fixtures-integrations.ts";
 
 // ---------- metrics ----------
 
@@ -100,8 +103,10 @@ function curve(series: string, scope: string): Curve {
       return { base: 62, amp: 7, noise: 2 };
     case "proxmox.guest.cpu":
       return { base: 4 + (hash(scope) % 12), amp: 3, noise: 2, min: 0, max: 100 };
-    case "proxmox.guest.mem":
-      return { base: GIB, amp: 0.1 * GIB, noise: 0.04 * GIB, min: 0 };
+    case "proxmox.guest.mem": {
+      const used = proxmox.guests.find((g) => String(g.vmid) === scope)?.mem ?? 0;
+      return { base: used, amp: 0.05 * used, noise: 0.02 * used, min: 0 };
+    }
     case "gateway.delay":
       return { base: scope === "WAN_DHCP" ? 9 : 32, amp: 3, noise: 2.5, min: 1 };
     case "gateway.loss":
@@ -265,7 +270,7 @@ const allTraces = Array.from({ length: 80 }, (_, i): Trace => {
     at: ago(i * 7 * MIN + 30_000),
     source: i % 9 === 8 ? "codex" : "claude",
     session: `session-${Math.floor(i / 6) + 1}`,
-    project: pick(PROJECTS),
+    project: hostId === "borealis" ? "/home/demo/src/render-farm" : pick(PROJECTS.slice(0, 2)),
     model: pick(MODELS),
     inputTokens: Math.floor(traceRng() * 4000),
     outputTokens: Math.floor(traceRng() * 2500),
@@ -414,6 +419,71 @@ export const plans: { plans: z.input<typeof Plan>[] } = {
   ],
 };
 
+const IDS = z.object({
+  vmid: z.number().optional(),
+  vmids: z.array(z.number()).default([]),
+  op: z.string().optional(),
+  scope: z.enum(["app", "os"]).default("os"),
+});
+const VERB: Record<string, string> = {
+  "guest.update": "Update",
+  "proxmox.backup-now": "Back up",
+  reboot: "Restart",
+  shutdown: "Shut down",
+  start: "Start",
+};
+
+/** What a hub in practice mode answers: a plan that can be looked through and started, and changes nothing. */
+export function practisePlan(actionId: string, input: Record<string, unknown>): z.input<typeof Plan> {
+  const { vmid, vmids, op, scope } = IDS.parse(input);
+  const names = [...vmids, ...(vmid === undefined ? [] : [vmid])].map(
+    (id) => proxmox.guests.find((g) => g.vmid === id)?.name ?? String(id),
+  );
+  const verb = VERB[op ?? actionId];
+  const title = verb
+    ? `${verb} ${names.join(", ")}`
+    : (actions.actions.find((a) => a.id === actionId)?.name ?? actionId);
+  const plan = {
+    id: crypto.randomUUID(),
+    actionId,
+    title,
+    createdAt: new Date().toISOString(),
+    expiresAt: new Date(Date.now() + 30 * MIN).toISOString(),
+    input: z.json().parse(input),
+    confirm: names.join(", ") || "practise",
+    reclaim: null,
+    warnings: [],
+    steps:
+      actionId === "guest.update"
+        ? [...vmids].map((id, i) => ({
+            id: `update-${id}`,
+            description: `Snapshot ${names[i]}, then update it`,
+            request: { kind: "executor" as const, spec: { kind: "guest.update" as const, vmid: id, scope } },
+          }))
+        : [planStep(op ?? (actionId === "proxmox.backup-now" ? "backup" : "change"), title, `/demo/${actionId}`)],
+    status: "planned" as const,
+    execution: null,
+  };
+  plans.plans.unshift(plan);
+  return plan;
+}
+
+export function practise(id: string): z.input<typeof Plan>["execution"] {
+  const plan = plans.plans.find((p) => p.id === id);
+  if (!plan) return null;
+  const at = new Date().toISOString();
+  plan.status = "dry-run-complete";
+  plan.execution = {
+    planId: id,
+    dryRun: true,
+    status: "succeeded",
+    startedAt: at,
+    finishedAt: at,
+    steps: plan.steps.map((s) => ({ stepId: s.id, status: "would-send", startedAt: at, finishedAt: at })),
+  };
+  return plan.execution;
+}
+
 const audit = (
   id: number,
   minAgo: number,
@@ -541,15 +611,48 @@ const act = (
   hostId: hostDetails[host] ? host : null,
   at: ago(minAgo * MIN),
   ...(href ? { href } : {}),
+  failed: title.startsWith("CI failed"),
 });
 export const activity: z.input<typeof ActivityList> = {
   items: [
-    act("thread", "Add CSV batch import", "ledger-api", "claude", "atlas", 8, "/dev"),
-    act("job", "pnpm test --filter web", "running for 5 min", "agent-heavy", "atlas", 5, "/queue"),
-    act("ci", "CI failed on acme/ledger-api", "main, run 311", "forge", "forge", 70, "/dev"),
-    act("pr", "Invoice export button", "acme/acme-web #214", "demo", "forge", 40, "/dev"),
-    act("thread", "Batch frames per GPU", "render-farm", "claude", "borealis", 22, "/dev"),
-    act("job", "cargo test --workspace", "running for 11 min", "agent-heavy", "borealis", 11, "/queue"),
+    act("thread", "Add CSV batch import", "ledger-api", "claude", "atlas", 8, projectAt("atlas", "ledger-api")),
+    act("job", "pnpm test --filter web", "running for 5 min", "agent-heavy", "atlas", 5, "/queue?job=atlas%3A212"),
+    act(
+      "ci",
+      "CI failed on acme/ledger-api",
+      "main, run 311",
+      "forge",
+      "forge",
+      70,
+      "https://git.example.com/acme/ledger-api/actions/runs/311",
+    ),
+    act(
+      "pr",
+      "Invoice export button",
+      "acme/acme-web #214",
+      "demo",
+      "forge",
+      40,
+      "https://git.example.com/acme/acme-web/pulls/214",
+    ),
+    act(
+      "thread",
+      "Batch frames per GPU",
+      "render-farm",
+      "claude",
+      "borealis",
+      22,
+      projectAt("borealis", "render-farm"),
+    ),
+    act(
+      "job",
+      "cargo test --workspace",
+      "running for 11 min",
+      "agent-heavy",
+      "borealis",
+      11,
+      "/queue?job=borealis%3A88",
+    ),
   ],
 };
 

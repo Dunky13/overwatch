@@ -2,7 +2,7 @@ import type { Lane } from "./env.ts";
 import { homelabHealth } from "./homelab.ts";
 import { and, eq, gte, lte } from "drizzle-orm";
 import {
-  agentStateBucket,
+  jobWaiting,
   IntegrationSnapshot,
   type IntegrationStatus,
   type Overview,
@@ -142,7 +142,7 @@ export function buildOverview(
       openPrs: forges.reduce((a, f) => a + f.repos.reduce((b, r) => b + r.openPrs, 0), 0),
       failingCi: forges.reduce((a, f) => a + f.repos.filter((r) => r.defaultBranchCi === "failure").length, 0),
       queueRunning: jobs.filter((j) => j.kind !== "lease" && j.state === "running").length,
-      queueWaiting: jobs.filter((j) => j.kind !== "lease" && agentStateBucket(j.state) === "waiting").length,
+      queueWaiting: jobs.filter((j) => j.kind !== "lease" && jobWaiting(j)).length,
     },
     integrations: statuses,
     dryRun,

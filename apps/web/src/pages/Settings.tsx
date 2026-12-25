@@ -4,6 +4,7 @@ import type { z } from "zod";
 import type { EnrolHostResponse } from "@overwatch/protocol";
 import { errorMessage } from "../api.ts";
 import { sentence } from "../format.ts";
+import { useLinkedRow } from "../links.tsx";
 import { useAlerts, useEnrolHost, useHealth, useIntegrations, useSendTestAlert } from "../queries.ts";
 import { useTheme } from "../theme.ts";
 import { DiscoveredStrip, NotMonitored, RoleChips, ROLES } from "../onboarding.tsx";
@@ -44,7 +45,7 @@ function Enrol() {
           <strong>Copy this token now.</strong> It is shown once and only its hash is stored.
         </p>
         <p>
-          Host <strong>{done.host.name}</strong> created.
+          Machine <strong>{done.host.name}</strong> created.
         </p>
         <label className="field">
           <span>Token</span>
@@ -53,9 +54,9 @@ function Enrol() {
         <p>
           <CopyButton text={done.token} label="Copy token" />
         </p>
-        <h3>On the host</h3>
+        <h3>On the machine</h3>
         <p className="muted">
-          1. Copy the signed <code>overwatchd</code> binary and <code>deploy/install-daemon.sh</code> to the host and
+          1. Copy the signed <code>overwatchd</code> binary and <code>deploy/install-daemon.sh</code> to the machine and
           run this next to them (macOS, or a user install on Linux):
         </p>
         <pre className="mono small">{installCommand(window.location.origin, done.token, done.host.roles, false)}</pre>
@@ -121,7 +122,7 @@ function Enrol() {
       </fieldset>
       <label className="check">
         <input type="checkbox" checked={executor} onChange={(e) => setExecutor(e.target.checked)} /> Executor (runs
-        install jobs, PVE host only)
+        install jobs, Proxmox machine only)
       </label>
       {m.isError ? (
         <p className="banner banner-bad" role="alert">
@@ -129,7 +130,7 @@ function Enrol() {
         </p>
       ) : null}
       <button type="submit" className="btn btn-primary" disabled={!valid || m.isPending}>
-        {m.isPending ? "Enrolling…" : "Enrol host"}
+        {m.isPending ? "Enrolling…" : "Enrol machine"}
       </button>
     </form>
   );
@@ -143,7 +144,7 @@ function OneLiner() {
   const cmd = oneLiner(window.location.origin, roles.join(","));
   return (
     <>
-      <RoleChips value={roles.filter(isRole)} onChange={setRoles} label="Roles for the new host" />
+      <RoleChips value={roles.filter(isRole)} onChange={setRoles} label="Roles for the new machine" />
       <pre className="mono small">{cmd}</pre>
       <CopyButton text={cmd} label="Copy install command" />
     </>
@@ -248,6 +249,7 @@ function HubVersion() {
 }
 
 export function SettingsPage() {
+  const linked = useLinkedRow("connection");
   const q = useIntegrations();
   return (
     <>
@@ -260,7 +262,7 @@ export function SettingsPage() {
           {({ integrations }) => (
             <ul className="rows">
               {integrations.map((i) => (
-                <li key={i.id} className="row pair-row">
+                <li key={i.id} className="row pair-row" {...linked(i.id)}>
                   <span className="row-main">
                     <strong>{i.name}</strong>
                     <span className="muted small">
@@ -295,7 +297,7 @@ export function SettingsPage() {
       <DiscoveredStrip />
       <Section title="Add a machine" aside={<span className="muted small">Run on the machine</span>}>
         <p className="muted">
-          The hub serves an installer. Run this on the host; it installs the signed daemon, pairs with this hub and
+          The hub serves an installer. Run this on the machine; it installs the signed daemon, pairs with this hub and
           shows a code to approve above.
         </p>
         <OneLiner />
@@ -303,7 +305,10 @@ export function SettingsPage() {
       <Section title="Not monitored">
         <NotMonitored />
       </Section>
-      <Section title="Manual enrolment" aside={<span className="muted small">Pre-create a host and token</span>}>
+      <Section
+        title="Manual enrolment"
+        aside={<span className="muted small">Create a machine and its token first</span>}
+      >
         <details>
           <summary>Enrol without pairing</summary>
           <Enrol />

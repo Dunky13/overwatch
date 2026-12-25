@@ -68,6 +68,23 @@ describe("plan review", () => {
     show({ ...update, reclaim });
     expect(screen.getByRole("button", { name: "Execute" })).toBeDisabled();
   });
+  it("aligns with one button, unless something is deleted", () => {
+    const show = (confirm: string) =>
+      render(
+        <PlanReview
+          plan={plan({ actionId: "homelab.align", confirm })}
+          dryRun={false}
+          busy={false}
+          error={null}
+          onExecute={() => undefined}
+        />,
+      );
+    const first = show("align");
+    expect(screen.getByRole("button", { name: "Align" })).toBeEnabled();
+    first.unmount();
+    show("delete 1");
+    expect(screen.getByRole("button", { name: "Execute" })).toBeDisabled();
+  });
   it("keeps Execute disabled until the typed confirmation matches exactly", async () => {
     const onExecute = vi.fn();
     const user = userEvent.setup();
@@ -184,23 +201,57 @@ describe("a plan that was started", () => {
       />,
     );
   };
-  const live = { state: "running" as const, since: at, waitsFor: null, log: "" };
+  const live = { stepId: "s2", state: "running" as const, since: at, waitsFor: null, log: "" };
   beforeEach(() => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
   it("says which step it is at and shows its log as text", () => {
-    run({ status: "executing", live: { ...live, log: "\u001b[1;92mUnpacking\u001b[m libc6\r\nSetting up" } }, [
+    run({ status: "executing", live: [{ ...live, log: "\u001b[1;92mUnpacking\u001b[m libc6\r\nSetting up" }] }, [
       res(1, "ok"),
     ]);
     expect(screen.getByText("Working on step 2 of 3")).toBeInTheDocument();
-    expect(screen.getByRole("progressbar", { name: "1 of 3 steps done" })).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "1 of 3 steps finished" })).toBeInTheDocument();
     expect(screen.getByText(/Unpacking libc6\s+Setting up/)).toBeInTheDocument();
     expect(["Done", "Running", "Not started"].map((t) => screen.getAllByText(t).length)).toEqual([1, 1, 1]);
     expect(screen.queryByRole("button")).toBeNull();
   });
+  it("shows container updates that run side by side, each with its own state and log", () => {
+    const side = { actionId: "guest.update", status: "executing" as const };
+    run(
+      {
+        ...side,
+        live: [
+          { ...live, log: "Unpacking" },
+          { ...live, stepId: "s3", state: "waiting" },
+        ],
+      },
+      [res(1, "failed", "No space left on device")],
+    );
+    expect(screen.getByText("1 of 3 finished (1 failed), 1 running now")).toBeInTheDocument();
+    expect(["Failed", "Running", "Waiting"].map((t) => screen.getAllByText(t).length)).toEqual([1, 1, 1]);
+    expect(screen.getByText("Starts when another one is done")).toBeInTheDocument();
+  });
+  it("says what is unknown after the hub was cut off, next to what had failed already", () => {
+    const cut = {
+      stepId: "internal",
+      status: "failed" as const,
+      error: "hub restarted",
+      startedAt: at,
+      finishedAt: at,
+    };
+    run({ actionId: "guest.update", status: "failed" }, [res(1, "failed", "E: broken"), cut]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /^1 of 3 failed\.2 unknown\. Its log is below\. hub restarted/,
+    );
+    expect(screen.getAllByText("Unknown")).toHaveLength(2);
+  });
+  it("counts what failed when one container did not stop the others", () => {
+    run({ actionId: "guest.update", status: "failed" }, [res(2, "ok"), res(1, "failed", "E: broken"), res(3, "ok")]);
+    expect(screen.getByRole("status")).toHaveTextContent(/^1 of 3 failed\.2 done\. Its log is below\./);
+  });
   it("says what it waits for", () => {
-    run({ status: "executing", live: { ...live, state: "waiting", waitsFor: "Update packages of budget" } }, []);
+    run({ status: "executing", live: [{ ...live, state: "waiting", waitsFor: "Update packages of budget" }] }, []);
     expect(screen.getByText('Waits for "Update packages of budget"')).toBeInTheDocument();
     expect(screen.queryByText("Running")).toBeNull();
   });
@@ -213,7 +264,7 @@ describe("a plan that was started", () => {
   });
   it("says why it was refused when no step ran, and points at no log then", () => {
     const refused = {
-      stepId: "internal",
+      stepId: "refused",
       status: "failed" as const,
       error: "Nothing was executed: the other one failed.",
     };

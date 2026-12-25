@@ -97,6 +97,15 @@ describe("queue.reorder", () => {
     expect(o.summary).toMatchObject({ queueRunning: 0, queueWaiting: 0 });
   });
 
+  it("counts the same jobs as waiting on every page: a failed one without an end time is not", async () => {
+    const { app, report } = await world();
+    const command = (id: number, state: string) => job(id, state, { kind: "command" });
+    await report({ ok: true, jobs: [command(1, "queued"), command(2, "failed")] });
+    const get = async (url: string) => (await app.inject({ method: "GET", url })).json();
+    expect((await get("/api/overview")).summary.queueWaiting).toBe(1);
+    expect((await get("/api/activity/now")).waiting).toBe(1);
+  });
+
   it("plans a queue-order job for that host, delivers it in the report response and completes on its result", async () => {
     const { plan, execute, mbp, report, app, db, setTick } = await world();
     const p = Plan.parse(

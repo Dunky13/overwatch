@@ -70,6 +70,7 @@ export function Kpi({
   unit?: ReactNode;
   caption?: ReactNode;
   glyph?: ReactNode;
+  /** A page, or `#id` for what the number counts further down this one. */
   to?: string;
   tone?: "warn" | "bad";
   pressed?: boolean;
@@ -80,6 +81,7 @@ export function Kpi({
       <span className="kpi-label">
         <Icon name={icon} size={13} />
         {label}
+        {to || onPress ? <Icon name="chevron" size={11} /> : null}
       </span>
       <span className={`kpi-value${tone ? ` tone-text-${tone}` : ""}`}>
         {value}
@@ -99,7 +101,11 @@ export function Kpi({
     );
   return (
     <li className="kpi">
-      {to ? (
+      {to?.startsWith("#") ? (
+        <a className="kpi-body" href={to}>
+          {body}
+        </a>
+      ) : to ? (
         <Link className="kpi-body" to={to}>
           {body}
         </Link>

@@ -180,6 +180,7 @@ Behaviour:
     nor the deadline interrupts it; a single step is killed after 2 h.
 - **osUpdates** (machines with the `pi` role, every 6 h, in the background): refreshes the package lists and counts what
   waits (`pending`, `security`) and names what the update removes (`removes`). `refreshError` says why the lists could not be refreshed.
+  `packages` (0.1.8+) is every installed package with its version; the hub compares them between the Pis.
 - **host.update** `{}` job (same machines, daemon 0.1.7+, no executor flag): polled every 60 s from the executor route. Fixed
   script in a transient systemd unit, so it survives a daemon restart: finish an interrupted `dpkg`, refresh, hold the
   kernel packages when the Pi boots from the network and refuse if one would still change, `dist-upgrade`. The unit holds a shutdown
@@ -286,16 +287,25 @@ not-configured`), last poll, last error. Adding an integration = one folder + on
 4. **Proxmox power**: start / shutdown / reboot a VM or LXC. A start or reboot takes one confirm button on the plan page (the
    web sends the guest's name itself); a shutdown is confirmed by typing the name.
 5. **Queue reorder** (`queue.reorder`): set the order of the waiting entries in one agent-heavy lane on one host (see agentQueue).
-6. **Update containers** (`guest.update`; refused below 500 MB free on a container that is over 70 % full): packages or app of 1 to 50 running LXCs, one job per container in order, stop at
-   the first failure. The plan warns about storage above 85 % and containers without a backup from the last week. Confirm
+6. **Update containers** (`guest.update`; refused below 500 MB free on a container that is over 70 % full): packages or app of 1 to 50 running LXCs, one job per container. Different
+   containers run side by side, up to 4 per machine (one by one on a daemon older than 0.1.9), also from different plans; updates of the
+   same container take turns. One that fails stops no other, except an update of that same container that was planned before the failure: its success would
+   delete the snapshot from before it. When the machine does not pick a job up within 15 minutes, the rest of the run is not started. The plan warns about storage above 85 % and containers without a backup from the last week. Confirm
    with the container's name, or `update N containers`.
 7. **Change a backup job** (`proxmox.backup-job`): switches one vzdump job on, or adds containers and VMs to its list (existing
    members stay). A step that adds to such a list (`addToList`) reads the list again right before writing, so members that
    joined meanwhile are kept. Refused for a job that picks its members itself or runs on another node; the plan says how many stay
    without a backup. Confirm with the job id.
+   **Back up now** (`proxmox.backup-now`): starts one vzdump of one container or VM, to the storage of its job, else of its last
+   good backup. Never prunes (`remove: 0`). Refused, naming the role to grant, when the token lacks `Datastore.AllocateSpace` on
+   that storage. Overwatch starts it and does not wait: the result comes from the task history.
 8. **Wake a device** (`device.wake`): a saved device, sent by an online host on the same network (Proxmox nodes first). The web
    sends the confirmation itself: one click, because turning a device on destroys nothing. It is planned, dry-run gated and
    audited like the rest.
+9. **Align** (`homelab.align`): the chosen fixes from the Alignment page as one plan, DHCP first, then
+   Caddy, then container networks, each service applied once, stop at the first failure. Any route but Overwatch's own can be switched; every other fix is
+   accepted only while the live records call for it: OPNsense creates a
+   record when a set names an id that is gone. One confirm button, or typing `delete N` when it deletes.
 
 All writes: audit row (who, when, plan JSON, dryRun flag, step results). In dry-run, execution
 returns the exact requests that **would** be sent.
@@ -322,7 +332,7 @@ returns the exact requests that **would** be sent.
 | `GET /traces?host=&project=&model=&tool=&session=&q=&before=&limit=` | model requests (metadata only: time, host, project, session, model, tokens, tool names; never prompt or response text), newest first; `q` matches inside project, model, session or a tool name; `before` is the previous page's `(at, host, id)` cursor; the first page adds filter choices (7 days) and per-host capture health; kept 30 days |
 | `GET /alerts`, `POST /alerts/test` | phone-alert status (Home Assistant notify service, `HA_URL`/`HA_TOKEN`/`ALERT_NOTIFY_SERVICE`) and a test notification (audited) |
 | `GET /storage/ignored`, `POST /storage/ignored` | volumes the owner ignores; they leave host disks, totals, alerts, `host.disk.max` and the Homelab storage list. A view preference, so not audited |
-| `GET /homelab` | lanes with the identity the next container gets, updates per container, security notices, Wake-on-LAN devices and suggestions |
+| `GET /homelab` | lanes with the identity the next container gets, updates per container, security notices, Wake-on-LAN devices and suggestions, and `alignment` (below) |
 | `POST /homelab/findings` | mark a notice as intended, or report it again (audited) |
 | `POST /homelab/devices`, `DELETE /homelab/devices/:id` | saved Wake-on-LAN devices |
 | `GET /events` | SSE stream of change notifications |
@@ -343,11 +353,20 @@ Each item links to its source.
 **Security notices** (`homelab:*`, one item per kind, linking to `/homelab#security`), computed from the Proxmox and OPNsense
 snapshots: Caddy sites without an access list, login or client certificate (a subdomain does not inherit its parent's list; an
 inverted list does not count); sites whose upstream is an address of the plan (NN 04 to 99) that no guest, lease,
-ARP entry or reservation of an existing guest uses; privileged containers; containers whose MAC, VLAN or node differs from their CTID's; running
+ARP entry or reservation of an existing guest uses; privileged containers; containers whose MAC or VLAN differs from their CTID's (a container may move to another node); running
 containers that do not start at boot; installed protection (CrowdSec, IDS) that is stopped. The owner can mark each notice as
 intended: it stays listed but leaves Attention. The mark covers that situation only: another container under the same CTID,
 another drift from the plan or another upstream is a new notice. Phone alerts are sent per notice, not per item. When a source
 is unreachable, or Caddy or the service list may not be read, the Security tab says what is not checked.
+**Alignment** (`/homelab#alignment`): containers, Kea reservations and Caddy routes side by side. The container leads: the CTID
+gives MAC, VLAN and address, and the reservation carries the container's name. Public hostnames are never judged. It lists, with a
+fix where one is possible: a missing, misnamed or misplaced reservation; a MAC or VLAN that differs from the CTID; a route that
+is on while its container is stopped; routes, hostnames and plan reservations that no container uses. Not covered: VMs, routes
+to a name or another network, firewall aliases, and CTID changes (those need a backup and restore).
+**Routes follow containers** (not in dry-run): once a minute a route whose container was seen stopped for 15 minutes, or was
+stopped by Overwatch, is switched off (not when another machine answers on that address), and one that Overwatch switched off is switched on again when that container runs. It never touches
+the hostname of `PUBLIC_URL` or `OIDC_ISSUER`, never acts on readings older than 3 minutes or for a node that is offline, reads both
+systems again right before a switch, and never gives a route to another container that takes over the ID (told apart by name). A failed run is retried after 15 minutes.
 Containers with security updates (warn), apps with a newer release (info) and nodes whose containers are not checked (info, one
 item per node, until its daemon can check) raise items linking to `/homelab#updates`.
 App versions are compared with the latest GitHub release, looked up at most every 6 h per repository (9 per 10 minutes, below
@@ -362,7 +381,7 @@ file never wins). A host differs when its hash for a path is not the newest, whe
 skills) it lacks. An unreadable file is neither different nor missing. A host with different `[agent_config] paths` will
 show files as missing. The title names the host holding most of the newest copies; the detail lists up to 5 files and
 skills. Nothing is raised with fewer than two participating hosts. `GET /hosts/:id` carries the per-file comparison
-(`agentConfigView`, with the newest copy's host and time) for the host page.
+(`agentConfigView`, with the newest copy's host and time) for the page of a machine.
 
 ### Metrics ("everything")
 
@@ -380,7 +399,7 @@ all defined in `src/nav.ts`; search (`⌘K`, `/`) jumps to any container, machin
   into an editable Claude Code prompt and a copyable `cd <folder> && claude -- '<prompt>'` command; nothing runs from the
   browser.
 - **Homelab**: Containers (list with search, **New container** at `/homelab/new`, one page per container or VM at
-  `/homelab/guests/:vmid`), Updates, Security, Backups (with a switch for disabled jobs), Network (OPNsense), Tailscale,
+  `/homelab/guests/:vmid`), Updates, Alignment, Security, Backups (with a switch for disabled jobs), Network (OPNsense), Tailscale,
   Cluster (Pi nodes, pods, spin-up). The sections of `/homelab` are in the URL hash, which alerts link to.
 - **Machines**: All machines (+ detail), Storage, Wake (Wake-on-LAN), Proxmox nodes, Charts (metrics).
 - **Code**: Activity (CI, PRs, issues, LLM threads), Projects (filterable table, one row per repository with its worktrees

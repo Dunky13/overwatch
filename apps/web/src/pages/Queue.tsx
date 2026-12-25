@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import type { z } from "zod";
 import { jobCancelled, type QueueList } from "@overwatch/protocol";
-import { HostName } from "../identity.tsx";
-import { HostMark, identity } from "../identity.tsx";
+import { identity } from "../identity.tsx";
+import { HostLink, OnlyHost, ProjectLink, useLinkedRow } from "../links.tsx";
+import { projectName } from "../threadStats.ts";
 import { bytes, duration } from "../format.ts";
 import { Kpi, KpiRow, SegMeter } from "../kpi.tsx";
 import { useQueue } from "../queries.ts";
@@ -97,8 +98,10 @@ function LaneSection({ lane, jobs, multiHost }: { lane: QueueLane; jobs: QueueJo
         <span className="row-main">
           <strong>{name}</strong>
           <span className="muted small">
-            {j.project || (lease ? `${lane.label} lease` : "no project")}
-            {j.branch ? ` @ ${j.branch}` : ""} on {j.hostName}
+            <ProjectLink hostId={j.hostId} project={j.project}>
+              {lease && !j.project ? `${lane.label} lease` : projectName(j.project)}
+            </ProjectLink>
+            {j.branch ? ` @ ${j.branch}` : ""} on <HostLink name={j.hostName}>{j.hostName}</HostLink>
           </span>
         </span>
         <span className="row-state muted small">
@@ -190,7 +193,7 @@ function LaneSection({ lane, jobs, multiHost }: { lane: QueueLane; jobs: QueueJo
               <span className="muted small">
                 {lane.canMove === false
                   ? "The installed agent-heavy is too old to reorder."
-                  : "Update overwatchd on this host to reorder."}
+                  : "Update overwatchd on this machine to reorder."}
               </span>
             ) : null}
             <button
@@ -228,18 +231,12 @@ function LaneSection({ lane, jobs, multiHost }: { lane: QueueLane; jobs: QueueJo
 export function QueuePage() {
   const q = useQueue();
   const [filter, setFilter] = useState<"all" | JobKind>("all");
-  // `?job=<hostId>:<id>` (from a Recent work tile): that job is highlighted and scrolled into view.
+  // `<hostId>:<id>`, from Home and Recent work.
+  const linked = useLinkedRow("job");
   const [params] = useSearchParams();
-  const linked = params.get("job");
-  const scrolledTo = useRef<string | null>(null);
-  // Scroll once per link, not on every live refresh.
-  const scrollOnce = (el: HTMLLIElement | null) => {
-    if (el && linked && scrolledTo.current !== linked) {
-      scrolledTo.current = linked;
-      el.scrollIntoView({ block: "center" });
-    }
-  };
-  const jobs = q.data?.jobs ?? [];
+  const host = params.get("host");
+  const jobs = (q.data?.jobs ?? []).filter((j) => host === null || j.hostId === host);
+  const lanes = (q.data?.lanes ?? []).filter((l) => host === null || l.hostId === host);
   const model = useMemo(() => {
     const rs = ribbons(jobs);
     const projects = [...new Set(rs.map((r) => r.project))];
@@ -250,7 +247,7 @@ export function QueuePage() {
       hosts,
       layout: layoutRibbons(rs, projects, hosts, PITCH),
     };
-  }, [jobs]);
+  }, [q.data, host]);
   const kinds = jobs.map((j) => jobKind(j.state, j.exitCode));
   const count = (k: JobKind) => kinds.filter((x) => x === k).length;
   // KPIs cover command jobs only, like the Overview: leases (held or waiting) are counted by their lane headers.
@@ -259,18 +256,27 @@ export function QueuePage() {
   // Running means state "running", as in the Overview and the metrics (a paused job is not running).
   const runningCmds = commands.filter((j) => j.state === "running");
   const laneLabel = (j: QueueJob) =>
-    q.data?.lanes.find((l) => l.hostId === j.hostId && l.name === (j.lane ?? "default"))?.label ?? j.lane ?? "Queue";
+    lanes.find((l) => l.hostId === j.hostId && l.name === (j.lane ?? "default"))?.label ?? j.lane ?? "Queue";
   const day = Date.now() - 24 * 3600_000;
   const failed24 = jobs.filter(
     (j, i) => kinds[i] === "failed" && (!j.finishedAt || Date.parse(j.finishedAt) > day),
   ).length;
   const hostsBusy = new Set(runningCmds.map((j) => j.hostName)).size;
   const hostsAll = new Set(jobs.map((j) => j.hostName)).size;
+  // A number at the top opens its jobs. The list also holds leases and older failures: then the number says so.
+  const list = (k: JobKind, n: number, caption?: string) => ({
+    caption: caption ?? (count(k) > n ? `${count(k)} in the list` : undefined),
+    onPress: () => {
+      setFilter(k);
+      document.getElementById("jobs")?.scrollIntoView({ block: "start" });
+    },
+  });
   const height = Math.max(model.projects.length, model.hosts.length, 1) * PITCH;
   const shown = jobs.filter((_, i) => filter === "all" || kinds[i] === filter);
   return (
     <>
       <PageHeader title="Agent queue" />
+      <OnlyHost id={host} all="/queue" />
       <Async q={q} label="Loading queue">
         {() => (
           <>
@@ -278,6 +284,7 @@ export function QueuePage() {
               <Kpi
                 icon="bolt"
                 label="Running"
+                {...list("running", runningCmds.length)}
                 value={runningCmds.length}
                 glyph={
                   <SegMeter
@@ -287,33 +294,45 @@ export function QueuePage() {
                   />
                 }
               />
-              <Kpi icon="list" label="Queued" value={cmdCount("waiting")} caption="agent jobs waiting" />
-              <Kpi icon="alert" label="Failed 24 h" value={failed24} tone={failed24 ? "warn" : undefined} />
+              <Kpi
+                {...list("waiting", cmdCount("waiting"), "agent jobs waiting")}
+                icon="list"
+                label="Queued"
+                value={cmdCount("waiting")}
+              />
+              <Kpi
+                {...list("failed", failed24)}
+                icon="alert"
+                label="Failed 24 h"
+                value={failed24}
+                tone={failed24 ? "warn" : undefined}
+              />
               <Kpi
                 icon="host"
-                label="Hosts busy"
+                label="Machines busy"
+                to="#flow"
                 value={hostsBusy}
                 unit={`/ ${hostsAll}`}
                 glyph={
                   <SegMeter
                     lit={hostsBusy}
                     total={Math.max(hostsAll, 1)}
-                    label={`${hostsBusy} of ${hostsAll} hosts busy`}
+                    label={`${hostsBusy} of ${hostsAll} machines busy`}
                   />
                 }
               />
             </KpiRow>
-            {(q.data?.lanes ?? []).map((l) => (
+            {lanes.map((l) => (
               <LaneSection
                 key={`${l.hostId}:${l.name}`}
                 lane={l}
                 jobs={jobs}
-                multiHost={new Set((q.data?.lanes ?? []).map((x) => x.hostId)).size > 1}
+                multiHost={new Set(lanes.map((x) => x.hostId)).size > 1}
               />
             ))}
-            <section className="hero" aria-labelledby="flow-t">
+            <section className="hero" id="flow" aria-labelledby="flow-t">
               <div className="hero-head">
-                <h2 id="flow-t">Project queues to hosts</h2>
+                <h2 id="flow-t">Which project works where</h2>
                 <ul className="flow-legend small muted">
                   <li>
                     <svg width="28" height="8" aria-hidden="true">
@@ -339,15 +358,19 @@ export function QueuePage() {
               </div>
               {model.rs.length === 0 ? (
                 <Empty title="Nothing running or queued">
-                  Jobs from agent-heavy show up here as ribbons from a project to the host working on it.
+                  Jobs from agent-heavy show up here as ribbons from a project to the machine working on it.
                 </Empty>
               ) : (
                 <div className="flow" style={{ height }}>
                   <ul className="flow-col">
                     {model.projects.map((p) => (
-                      <li key={p} style={{ height: PITCH }}>
+                      <li key={p} style={{ height: PITCH }} title={p}>
                         <span className="node">
-                          <strong>{p}</strong>
+                          <strong>
+                            <ProjectLink hostId={null} project={p}>
+                              {projectName(p)}
+                            </ProjectLink>
+                          </strong>
                           <span className="muted small">
                             {model.rs
                               .filter((r) => r.project === p && r.kind === "running")
@@ -397,7 +420,7 @@ export function QueuePage() {
                       return (
                         <li key={h} style={{ height: PITCH }}>
                           <span className="node">
-                            <HostName name={h} />
+                            <HostLink name={h} />
                             <span className="muted small">
                               {run} busy{wait ? `, ${wait} waiting` : ""}
                             </span>
@@ -411,6 +434,7 @@ export function QueuePage() {
             </section>
             <Section
               title="Jobs"
+              id="jobs"
               aside={
                 <div className="seg seg-wrap" role="group" aria-label="Filter jobs">
                   {(["all", "running", "waiting", "failed", "done"] as const).map((k) => (
@@ -430,16 +454,17 @@ export function QueuePage() {
                     return (
                       <li
                         key={`${j.hostId}:${j.id}`}
-                        className={linked === `${j.hostId}:${j.id}` ? "row job-row row-linked" : "row job-row"}
-                        aria-current={linked === `${j.hostId}:${j.id}` ? "true" : undefined}
-                        ref={linked === `${j.hostId}:${j.id}` ? scrollOnce : undefined}
+                        className="row job-row"
+                        {...linked(`${j.hostId}:${j.id}`)}
                         title={[j.project, j.branch, j.phase].filter(Boolean).join(" @ ")}
                       >
                         <span className={`dot dot-${k}`} aria-hidden="true" />
                         <span className="row-main">
                           <strong>{j.title ?? `Job ${j.id}`}</strong>
                           <span className="muted small">
-                            {j.project || (j.kind === "lease" ? `${laneLabel(j)} lease` : "no project")}
+                            <ProjectLink hostId={j.hostId} project={j.project}>
+                              {j.kind === "lease" && !j.project ? `${laneLabel(j)} lease` : projectName(j.project)}
+                            </ProjectLink>
                             {j.branch ? ` @ ${j.branch}` : ""}
                           </span>
                         </span>
@@ -451,7 +476,7 @@ export function QueuePage() {
                           {j.exitCode ? ` (exit ${j.exitCode})` : ""}
                         </span>
                         <span className="row-host" title={j.hostName}>
-                          <HostMark name={j.hostName} size={14} /> {j.hostName}
+                          <HostLink name={j.hostName} />
                         </span>
                         <span className="row-num mono small">
                           {j.peakMemoryBytes === null ? "" : bytes(j.peakMemoryBytes)}

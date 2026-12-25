@@ -5,7 +5,7 @@ import { HostMark, identity } from "./identity.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { useActivity } from "./queries.ts";
 import { safeAppPath, safeHref } from "./url.ts";
-import { Async, Empty, Time } from "./ui.tsx";
+import { Async, Badge, Empty, Time } from "./ui.tsx";
 
 type Item = z.infer<typeof ActivityItem>;
 const KIND_ICON: Record<Item["kind"], IconName> = { thread: "thread", job: "queue", pr: "git", ci: "ci" };
@@ -33,6 +33,12 @@ export function Tile({ item }: { item: Item }) {
           <span className="sr-only">{KIND_LABEL[item.kind]}</span>
         </span>
         <span className="thumb-kind-label small">{KIND_LABEL[item.kind]}</span>
+        {item.failed ? (
+          <span className="thumb-failed">
+            {/* As serious as Home says it is: a failed job is routine, a red default branch is not. */}
+            <Badge tone={item.kind === "job" ? "warn" : "bad"}>Failed</Badge>
+          </span>
+        ) : null}
       </span>
       <span className="tile-title" title={item.title}>
         {item.title}
@@ -71,7 +77,9 @@ export function RecentWork({ limit, strip = false }: { limit: number; strip?: bo
     <Async q={q} label="Loading recent work">
       {({ items }) =>
         items.length === 0 ? (
-          <Empty title="No recent work yet">Threads, agent jobs and pull requests from your hosts appear here.</Empty>
+          <Empty title="No recent work yet">
+            Threads, agent jobs and pull requests from your machines appear here.
+          </Empty>
         ) : (
           <ul className={strip ? "work work-strip" : "work"}>
             {items.slice(0, limit).map((it, i) => (

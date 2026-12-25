@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
-import { ExecutionResult, Overview, PiUpdateList, Plan } from "@overwatch/protocol";
+import { ExecutionResult, OsUpdatesSample, Overview, type PiUpdate, PiUpdateList, Plan } from "@overwatch/protocol";
 import type { AppDeps } from "../src/app.ts";
 import { executorJobs, hosts, integrationSnapshots } from "../src/db/schema.ts";
 import { cancelPending } from "../src/jobs.ts";
-import { enrolHost } from "../src/integrations/daemons/hosts.ts";
+import { compareDebian, packageDrift } from "../src/packageDrift.ts";
+import { enrolHost, readSection } from "../src/integrations/daemons/hosts.ts";
 import { fullEnv, makeApp, pveInfo, seedSection } from "./helpers.ts";
 import { jsonH } from "./world.ts";
 
@@ -254,9 +255,126 @@ describe("handing out Pi updates", () => {
   });
 });
 
+describe("package versions", () => {
+  it("orders versions like Debian does", () => {
+    const sorted = [
+      "1.0~rc1-1",
+      "1.0-1",
+      "1.0-1+b1",
+      "1.0-1+deb13u1",
+      "1.0-2",
+      "1.0a-1",
+      "1.0+dfsg-1",
+      "1.9-1",
+      "1.10-1",
+      "1:0.5-1",
+    ];
+    expect(sorted.toReversed().toSorted(compareDebian)).toEqual(sorted);
+    expect(compareDebian("1.0-0", "1.0")).toBe(0);
+  });
+
+  it("compares only lists that still hold", async () => {
+    const c = await cluster();
+    const list = (h: { hostId: string }, packages: object | undefined, minutesAgo = 0) =>
+      seedSection(c.db, h.hostId, "osUpdates", {
+        ok: true,
+        checkedAt: new Date(Date.now() - minutesAgo * MIN).toISOString(),
+        pending: 0,
+        security: 0,
+        removes: [],
+        refreshError: null,
+        ...(packages ? { packages } : {}),
+      });
+    const drift = async () => {
+      const r = await c.app.inject({ method: "GET", url: "/api/cluster/updates", headers: jsonH });
+      expect(r.body).not.toContain("only-here");
+      return PiUpdateList.parse(r.json()).drift;
+    };
+    expect(await drift()).toEqual({ compared: [], notCompared: ["lyra", "perseus", "vega"], shared: 0, packages: [] });
+
+    list(c.lyra, { openssl: "3.5.1-1", adduser: "3.152" }, 5);
+    list(c.vega, { openssl: "3.5.10-1", adduser: "3.152", "only-here": "1" }, 5);
+    expect(await drift()).toEqual({
+      compared: [
+        { name: "lyra", behind: 1 },
+        { name: "vega", behind: 0 },
+      ],
+      notCompared: ["perseus"],
+      shared: 2,
+      packages: [
+        {
+          name: "openssl",
+          versions: [
+            { version: "3.5.10-1", on: ["vega"] },
+            { version: "3.5.1-1", on: ["lyra"] },
+          ],
+        },
+      ],
+    });
+
+    // An update that is only waiting changes nothing; one that ended after the list was made may have, also when it failed.
+    const id = c.queue(c.lyra);
+    expect((await drift()).notCompared).toEqual(["perseus"]);
+    c.db.update(executorJobs).set({ status: "failed", finishedAt: new Date() }).where(eq(executorJobs.id, id)).run();
+    expect((await drift()).notCompared).toEqual(["lyra", "perseus"]);
+    // Asking for the next one does not make the old list true again.
+    const again = c.queue(c.lyra, "queued", null, new Date(Date.now() + MIN));
+    expect((await drift()).notCompared).toEqual(["lyra", "perseus"]);
+    // A check that was under way when the update started ends later than that start.
+    c.db
+      .update(executorJobs)
+      .set({ status: "running", assignedAt: new Date(Date.now() - MIN) })
+      .where(eq(executorJobs.id, again))
+      .run();
+    list(c.lyra, { adduser: "3.152" });
+    expect((await drift()).notCompared).toEqual(["lyra", "perseus"]);
+    c.db
+      .update(executorJobs)
+      .set({ status: "succeeded", finishedAt: new Date(Date.now() - MIN) })
+      .where(eq(executorJobs.id, again))
+      .run();
+    expect((await drift()).notCompared).toEqual(["perseus"]);
+    // Nothing new comes from a Pi that no longer checks, nor from a check that failed.
+    seedSection(c.db, c.vega.hostId, "osUpdates", { ok: false, error: "no apt" });
+    seedSection(c.db, c.lyra.hostId, "host", { ...pveInfo, hostname: "lyra", roles: ["pi"], collectors: ["system"] });
+    expect((await drift()).compared).toEqual([]);
+  });
+
+  it("knows what a Pi that is off on purpose has, not one that stopped answering", async () => {
+    const pi = (name: string, o: Partial<PiUpdate>): PiUpdate => ({
+      hostId: name,
+      name,
+      online: false,
+      asleep: false,
+      controlPlane: false,
+      blocked: null,
+      check: null,
+      job: null,
+      ...o,
+    });
+    const c = await cluster();
+    for (const h of [c.perseus, c.lyra])
+      seedSection(c.db, h.hostId, "osUpdates", {
+        ok: true,
+        checkedAt: new Date().toISOString(),
+        pending: 0,
+        security: 0,
+        removes: [],
+        refreshError: null,
+        packages: { adduser: "3.152" },
+      });
+    const d = packageDrift(c.db, [
+      pi("perseus", { hostId: c.perseus.hostId, asleep: true }),
+      pi("lyra", { hostId: c.lyra.hostId }),
+    ]);
+    expect(d).toMatchObject({ compared: [{ name: "perseus", behind: 0 }], notCompared: ["lyra"] });
+  });
+});
+
 describe("Home", () => {
   it("shows what a Pi reports", async () => {
     const c = await cluster();
+    const packages = { adduser: "3.152" };
     const osUpdates = {
       ok: true,
       checkedAt: new Date().toISOString(),
@@ -273,11 +391,12 @@ describe("Home", () => {
         protocol: 1,
         sentAt: new Date().toISOString(),
         host: { ...pveInfo, hostname: "lyra", roles: ["pi"], collectors: ["osUpdates"] },
-        osUpdates,
+        osUpdates: { ...osUpdates, packages },
       },
     });
     expect(r.statusCode).toBe(200);
     expect((await c.view()).get("lyra")?.check).toEqual(osUpdates);
+    expect(readSection(c.db, c.lyra.hostId, "osUpdates", OsUpdatesSample)).toEqual({ ...osUpdates, packages });
   });
   it("does not repeat what was waiting before an update that worked", async () => {
     const c = await cluster();

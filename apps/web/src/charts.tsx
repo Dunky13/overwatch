@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { HostMark, identity } from "./identity.tsx";
+import type { useLinkedRow } from "./links.tsx";
 
 /** The axis top for `v`: a round number whose half is round too (4M and 2M rather than 3.83M and 1.91M). Whole-
  * number data never gets a fractional midpoint. */
@@ -121,10 +122,27 @@ export function StackedBars({
   );
 }
 
-export type HRow = { key: string; name: string; frac: number; right: ReactNode; extra?: ReactNode; flag?: boolean };
+export type HRow = {
+  key: string;
+  name: string;
+  /** Shown instead of the plain name, for a name that is a link. */
+  label?: ReactNode;
+  frac: number;
+  right: ReactNode;
+  extra?: ReactNode;
+  flag?: boolean;
+};
 
 // Horizontal capacity bars: faint gridlines at 25/50/75 %, host colour + glyph.
-export function HBars({ rows, label }: { rows: HRow[]; label: string }) {
+export function HBars({
+  rows,
+  label,
+  linked,
+}: {
+  rows: HRow[];
+  label: string;
+  linked?: ReturnType<typeof useLinkedRow>;
+}) {
   return (
     <ul className="hbars" aria-label={label}>
       <li className="hbars-head" aria-hidden="true">
@@ -139,10 +157,10 @@ export function HBars({ rows, label }: { rows: HRow[]; label: string }) {
         <span />
       </li>
       {rows.map((r) => (
-        <li key={r.key} className="hbar">
+        <li key={r.key} className="hbar" {...linked?.(r.key)}>
           <span className="hbar-name">
             <HostMark name={r.name.split(" ")[0] ?? r.name} size={16} />
-            <span className="hbar-label">{r.name}</span>
+            <span className="hbar-label">{r.label ?? r.name}</span>
             {r.flag ? (
               <span className="flag-low" title="Low space" aria-label="Low space">
                 ▲
@@ -154,7 +172,12 @@ export function HBars({ rows, label }: { rows: HRow[]; label: string }) {
               className="hbar-fill"
               style={{
                 width: `${Math.max(0, Math.min(1, r.frac)) * 100}%`,
-                background: identity(r.name.split(" ")[0] ?? r.name).color,
+                background:
+                  r.frac > 0.95
+                    ? "var(--bad)"
+                    : r.flag
+                      ? "var(--warn)"
+                      : identity(r.name.split(" ")[0] ?? r.name).color,
               }}
             />
           </span>

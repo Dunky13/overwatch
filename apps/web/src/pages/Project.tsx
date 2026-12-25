@@ -5,8 +5,8 @@ import type { z } from "zod";
 import { plural, relTime, usd } from "../format.ts";
 import { GoingOnSections } from "../goingOn.tsx";
 import { CommitHeatmap, type DayCount } from "../heatmap.tsx";
-import { HostName } from "../identity.tsx";
 import { useForgesData } from "../integrations.ts";
+import { HostLink, webOf } from "../links.tsx";
 import {
   useHosts,
   useOverview,
@@ -18,9 +18,8 @@ import {
   useWhatsGoingOn,
 } from "../queries.ts";
 import { projectName } from "../threadStats.ts";
-import { Async, Empty, ExtLink, Loading, PageHeader, Section, Time } from "../ui.tsx";
-import { remoteWebUrl } from "../url.ts";
-import { CiRun, RepoRow, SOURCE_LABEL } from "./Dev.tsx";
+import { Async, Empty, Loading, PageHeader, Section, Time } from "../ui.tsx";
+import { CiRun, PrRow, RepoRow, SOURCE_LABEL } from "./Dev.tsx";
 import { NotChecked } from "./HomelabGuest.tsx";
 import { Attention, headline } from "./Overview.tsx";
 import { byRepo, RepoRows, type Repo } from "./Projects.tsx";
@@ -29,11 +28,6 @@ type Thread = z.infer<typeof ThreadView>;
 
 const checkouts = (r: Repo): ProjectView[] => [r.main, ...r.worktrees];
 const hostOf = (r: Repo) => r.main.hostId;
-const webOf = (r: Repo): string | null => {
-  const remotes = r.main.git?.remotes ?? [];
-  const origin = remotes.find((x) => x.name === "origin") ?? remotes[0];
-  return origin ? remoteWebUrl(origin.url) : null;
-};
 const sameUrl = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase() === b.replace(/\/$/, "").toLowerCase();
 
 type Scope = {
@@ -59,9 +53,9 @@ export function scopeOf(all: ProjectView[], host: string | null, path: string): 
     (r) => (host === null || hostOf(r) === host) && (r.path === path || checkouts(r).some((p) => p.path === path)),
   );
   if (!start) return null;
-  const web = webOf(start);
+  const web = webOf(start.main);
   const mine = repos.filter((r) => {
-    const w = webOf(r);
+    const w = webOf(r.main);
     return r === start || (web !== null && w !== null && sameUrl(w, web));
   });
   const folders = new Map<string, Repo>();
@@ -139,7 +133,7 @@ function EarlierThreads({ threads }: { threads: Thread[] }) {
               <span className="chip">{SOURCE_LABEL[t.source]}</span>
             </span>
             <span className="row-host" title={t.hostName}>
-              <HostName name={t.hostName} size={14} />
+              <HostLink name={t.hostName} />
             </span>
             <span className="row-age muted small">
               <Time iso={t.updatedAt} />
@@ -170,17 +164,7 @@ function CiAndPrs({ found, down }: { found: OnForge[]; down: string[] }) {
             {forge.prs
               .filter((p) => p.repo === repo.fullName)
               .map((p) => (
-                <li key={`pr${p.number}`} className="row">
-                  <span className="row-main">
-                    <ExtLink href={p.htmlUrl}>{p.title}</ExtLink>
-                    <span className="muted small">
-                      Pull request #{p.number} by {p.author}
-                    </span>
-                  </span>
-                  <span className="row-age muted small">
-                    <Time iso={p.updatedAt} />
-                  </span>
-                </li>
+                <PrRow key={`pr${p.number}`} p={p} />
               ))}
             {forge.runs
               .filter((r) => r.repo === repo.fullName)
@@ -386,7 +370,7 @@ function ProjectDetail({ scope, unread }: { scope: Scope; unread: Unread }) {
         </p>
       ) : null}
       {attention && attention.length > 0 ? (
-        <Attention items={attention} onProject silent={new Set(silent.map((h) => h.id))} />
+        <Attention items={attention} own={{ page: "/projects?" }} silent={new Set(silent.map((h) => h.id))} />
       ) : null}
       {now.data ? <GoingOnSections running={running} waiting={waiting} ended={ended} /> : null}
       {earlier.length > 0 ? <EarlierThreads threads={earlier} /> : null}

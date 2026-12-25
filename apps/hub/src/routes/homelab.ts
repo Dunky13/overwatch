@@ -17,7 +17,7 @@ export const homelabRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (insta
   const app = instance.withTypeProvider<ZodTypeProvider>();
   const { db } = deps;
   const view = () =>
-    buildHomelab(db, unpackSnapshots(allSnapshots(db, deps.runtimes)), listHosts(db, deps.now()), deps.env.site.lanes);
+    buildHomelab(db, unpackSnapshots(allSnapshots(db, deps.runtimes)), listHosts(db, deps.now()), deps.env);
 
   app.get("/api/homelab", { schema: { response: { 200: HomelabView } } }, async () => view());
 

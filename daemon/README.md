@@ -93,7 +93,7 @@ Binaries come from the Forgejo release `daemon-vX.Y.Z` (`overwatchd-<target>` + 
 
 ## Package updates of a Raspberry Pi
 
-A daemon with the `pi` role that runs as root reports the package updates waiting on the Pi (`osUpdates`) and installs them
+A daemon with the `pi` role that runs as root reports the package updates waiting on the Pi and its installed packages (`osUpdates`), and installs updates
 on a `host.update` job. The job takes no input; the script is fixed in `src/collectors/os_updates.rs`. It runs as the unit
 `overwatch-os-update`, outside the daemon's own read-only service, and logs to `/var/lib/overwatchd/os-update.log`. While it
 runs, `poweroff` and `reboot` are refused. `[os_update] enabled = false` on the Pi turns both off.

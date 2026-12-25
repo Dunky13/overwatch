@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import { Icon, type IconName } from "./icons.tsx";
 import { useOpnsenseData, useProxmoxData } from "./integrations.ts";
 import { AREAS } from "./nav.ts";
-import { projectHref } from "./pages/Projects.tsx";
+import { projectHref } from "./links.tsx";
 import { useHomelab, useHosts, useProjects } from "./queries.ts";
 import { safeHref } from "./url.ts";
 

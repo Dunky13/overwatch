@@ -32,7 +32,7 @@ describe("attention list", () => {
     const rows = within(screen.getByRole("list", { name: /most urgent first/i })).getAllByRole("listitem");
     expect(rows).toHaveLength(4);
     expect(within(rows[0]!).getByText("Critical")).toBeInTheDocument();
-    expect(within(rows[0]!).getByText("Host:")).toBeInTheDocument();
+    expect(within(rows[0]!).getByText("Machine:")).toBeInTheDocument();
     expect(within(rows[0]!).getByRole("link", { name: /Crit one/ })).toHaveAttribute("href", "/hosts/b");
   });
   it("shows the five most urgent and expands to the rest", () => {
@@ -108,7 +108,7 @@ describe("fix with agent", () => {
     id: "pairing:p1",
     severity: "critical",
     kind: "pairing-pending",
-    title: "New host waiting to pair: x",
+    title: "New machine waiting to pair: x",
     detail: "Compare code 123456",
     source: { type: "host", id: "p1", href: "/hosts?pairing=p1" },
   };

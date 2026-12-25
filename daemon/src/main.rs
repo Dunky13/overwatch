@@ -246,10 +246,8 @@ fn run(mut cfg: Config) -> Result<(), String> {
                 }
             }
         }
-        if auto_update
-            && !executor::busy()
-            && update_due(update_flag, update_now && !now_tried, first_update_check, last_update_check.elapsed())
-        {
+        let due_now = auto_update && update_due(update_flag, update_now && !now_tried, first_update_check, last_update_check.elapsed());
+        if let Some(_no_jobs) = due_now.then(executor::idle).flatten() {
             first_update_check = false;
             last_update_check = Instant::now();
             update_flag = false;
@@ -317,15 +315,8 @@ fn apply_job(hub: &hub::Hub, job: &serde_json::Value) -> Option<&'static str> {
     let status = if out.ok { "succeeded" } else { "failed" };
     eprintln!("overwatchd: job {} {status}: {}", out.id.as_deref().unwrap_or("?"), out.log);
     let Some(id) = out.id else { return Some(out.section) };
-    // The change is already made: retry the result so the plan does not end in a timeout over a lost post.
     let body = executor::result(&id, status, Some(if out.ok { 0 } else { 1 }), &out.log, true);
-    for attempt in 0..5u32 {
-        match hub.post_result(&id, &body) {
-            Ok(_) => return Some(out.section),
-            Err(e) => eprintln!("overwatchd: posting job result failed ({e}); attempt {}", attempt + 1),
-        }
-        std::thread::sleep(Duration::from_secs(2 << attempt));
-    }
+    executor::post_final(hub, &id, &body);
     Some(out.section)
 }
 

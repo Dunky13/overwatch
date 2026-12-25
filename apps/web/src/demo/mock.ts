@@ -1,4 +1,6 @@
-// Answers GET /api/* from the fixtures. Everything else is refused, so the demo cannot change anything.
+// Answers GET /api/* from the fixtures. A plan can be made and practised, as on a hub in practice mode; every other
+// write is refused, so the demo cannot change anything.
+import { z } from "zod";
 import { MetricsQuery, ProjectActivityQuery, ProjectsQuery, UsageQuery } from "@overwatch/protocol";
 import {
   actions,
@@ -9,6 +11,8 @@ import {
   metricCatalog,
   metricSeries,
   plans,
+  practise,
+  practisePlan,
   print,
   printOptions,
   projectActivity,
@@ -33,6 +37,7 @@ import {
   integrationDetail,
   integrationStatuses,
   overview,
+  piUpdates,
   podLogs,
 } from "./fixtures-integrations.ts";
 
@@ -40,6 +45,8 @@ export const READ_ONLY_MESSAGE = "Read-only demo: changes are disabled.";
 
 const fail = (statusCode: number, error: string, message: string): Response =>
   Response.json({ statusCode, error, message }, { status: statusCode });
+
+const Body = z.object({ input: z.record(z.string(), z.json()) });
 
 type Handler = (q: URLSearchParams, id: string) => unknown;
 const day = 86_400_000;
@@ -107,7 +114,7 @@ const routes: [RegExp, Handler][] = [
   ],
   [/^\/api\/traces$/, (q) => traces(q)],
   [/^\/api\/cluster\/logs$/, () => podLogs],
-  [/^\/api\/cluster\/updates$/, () => ({ pis: [] })],
+  [/^\/api\/cluster\/updates$/, () => piUpdates],
 ];
 
 /** The mock answer for an /api request, or null when the request is not for the hub (let it through). */
@@ -116,6 +123,16 @@ export function mockResponse(input: RequestInfo | URL, init?: RequestInit): Resp
   const url = new URL(raw, "http://demo.invalid");
   if (!url.pathname.startsWith("/api/")) return null;
   const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+  if (method === "POST") {
+    const [, action] = /^\/api\/actions\/([^/]+)\/plan$/.exec(url.pathname) ?? [];
+    if (action) {
+      const body = Body.safeParse(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+      return Response.json(practisePlan(decodeURIComponent(action), body.data?.input ?? {}));
+    }
+    const [, id] = /^\/api\/actions\/plans\/([^/]+)\/execute$/.exec(url.pathname) ?? [];
+    const result = id ? practise(id) : null;
+    if (result) return Response.json(result);
+  }
   if (method !== "GET") return fail(403, "Forbidden", READ_ONLY_MESSAGE);
   for (const [re, handler] of routes) {
     const m = re.exec(url.pathname);

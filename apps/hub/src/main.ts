@@ -5,7 +5,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { ACTIONS } from "./actions/registry.ts";
 import { recoverInterrupted } from "./actions/engine.ts";
 import { createCatalog } from "./actions/catalog.ts";
-import { buildApp } from "./app.ts";
+import { actionContext, type AppDeps, buildApp } from "./app.ts";
 import { refreshAppReleases } from "./appReleases.ts";
 import { createAuthenticator, devAuthenticator } from "./auth.ts";
 import { migrateDb, openDb } from "./db/client.ts";
@@ -20,6 +20,7 @@ import { createRuntimes, startScheduler } from "./integrations/registry.ts";
 import { readPublicKey } from "./install-script.ts";
 import { advertiseHub } from "./mdns.ts";
 import { createReleaseMirror, createReleaseStore } from "./releases.ts";
+import { createRouteFollower } from "./routeFollow.ts";
 import { rollupAndPrune } from "./metrics.ts";
 
 let env;
@@ -89,7 +90,7 @@ const alertStart = alerts
     }, 90_000)
   : undefined;
 
-const app = await buildApp({
+const deps: AppDeps = {
   env,
   db,
   fetch: defaultFetch,
@@ -106,7 +107,8 @@ const app = await buildApp({
   scanDir: databasePath === ":memory:" ? undefined : join(dirname(databasePath), "scans"),
   alerts,
   logger: true,
-});
+};
+const app = await buildApp(deps);
 
 if (env.devAuth) app.log.warn("OVERWATCH_DEV_AUTH=1: authentication is bypassed (development only)");
 app.log.info(`dry-run ${env.dryRun ? "ON (writes are only planned)" : "OFF (writes are LIVE)"}`);
@@ -126,10 +128,19 @@ const syncAppReleases = () =>
 syncAppReleases();
 const appReleaseTimer = setInterval(syncAppReleases, 10 * 60_000);
 
+const follower = createRouteFollower({
+  db,
+  ctx: actionContext(deps),
+  bus,
+  log: (m, ok) => (ok ? app.log.info(m) : app.log.error(m)),
+});
+const followTimer = setInterval(() => void follower.run(), 60_000);
+
 const shutdown = async () => {
   stopMdns();
   clearInterval(releaseTimer);
   clearInterval(appReleaseTimer);
+  clearInterval(followTimer);
   clearTimeout(alertStart);
   clearInterval(alertTimer);
   stopPolling();

@@ -4,7 +4,7 @@ import { listHosts } from "./hosts.ts";
 // Ingest happens in the /api/daemon/v1/report route; polling only summarises host liveness.
 export const daemons = defineIntegration({
   id: "daemons",
-  name: "Host daemons",
+  name: "Machine daemons",
   pollIntervalSec: 30,
   configure: () => ({ ok: true, client: null }),
   async poll(_client, ctx) {

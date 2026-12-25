@@ -65,7 +65,7 @@ export function ContainerForm({ lanes }: { lanes: LaneView[] }) {
   return (
     <form className="form new-container" onSubmit={submit} onInput={() => setErrors({})} noValidate>
       <fieldset>
-        <legend>Host</legend>
+        <legend>Proxmox server</legend>
         <div className="choices">
           {lanes.map((l) => (
             <label key={l.node} className="choice">
@@ -130,7 +130,7 @@ export function ContainerForm({ lanes }: { lanes: LaneView[] }) {
         <span id="new-app-note" className={errors.app ? "field-error" : "muted small"}>
           {errors.app ??
             meta?.description ??
-            `${lane?.apps.length ?? 0} apps in the script mirror on ${node || "the host"}`}
+            `${lane?.apps.length ?? 0} apps in the script mirror on ${node || "the server"}`}
         </span>
       </div>
       <datalist id="lane-apps">
@@ -222,11 +222,11 @@ export function NewContainerPage() {
   const q = useHomelab();
   return (
     <>
-      <PageHeader title="New container" />
       <p className="crumbs">
         <Link to="/homelab">Containers</Link>
       </p>
-      <Async q={q} label="Loading hosts">
+      <PageHeader title="New container" />
+      <Async q={q} label="Loading servers">
         {({ lanes }) => <ContainerForm lanes={lanes} />}
       </Async>
     </>

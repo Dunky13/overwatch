@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router";
 import type { ProjectView } from "@overwatch/protocol";
 import { ProjectFlag, repoPath } from "@overwatch/protocol";
 import { useHosts, useProjectActivity, useProjects } from "../queries.ts";
-import { HostName, identity } from "../identity.tsx";
+import { identity } from "../identity.tsx";
+import { HostLink, projectHref } from "../links.tsx";
 import type { IconName } from "../icons.tsx";
 import { Kpi, KpiRow } from "../kpi.tsx";
 import { CommitHeatmap } from "../heatmap.tsx";
@@ -79,7 +80,7 @@ function ActivityStrip({ projects }: { projects: ProjectView[] }) {
         {lanes.map((lane) => (
           <div key={lane} className="strip-lane">
             <span className="strip-name">
-              <HostName name={lane} size={14} />
+              <HostLink name={lane} />
             </span>
             <span className="strip-track">
               {projects
@@ -112,10 +113,6 @@ function ActivityStrip({ projects }: { projects: ProjectView[] }) {
   );
 }
 
-/** The page of the repository a checkout belongs to. */
-export const projectHref = (p: Pick<ProjectView, "hostId" | "path">) =>
-  `/projects?${new URLSearchParams({ host: p.hostId, path: p.path })}`;
-
 // `here`: on the project's own page, where its name is no link.
 function ProjectRow({ p, showHost, here }: { p: ProjectView; showHost: boolean; here: boolean }) {
   const g = p.git;
@@ -128,7 +125,7 @@ function ProjectRow({ p, showHost, here }: { p: ProjectView; showHost: boolean; 
         {here ? (
           <strong>{p.name}</strong>
         ) : (
-          <Link to={projectHref(p)}>
+          <Link className="row-open" to={projectHref(p)}>
             <strong>{p.name}</strong>
           </Link>
         )}
@@ -136,7 +133,7 @@ function ProjectRow({ p, showHost, here }: { p: ProjectView; showHost: boolean; 
       </span>
       {showHost ? (
         <span className="row-host" title={p.hostName}>
-          <HostName name={p.hostName} size={14} />
+          <HostLink name={p.hostName} />
         </span>
       ) : null}
       <span className="row-branch mono small">
@@ -330,7 +327,7 @@ export function ProjectsPage() {
             <Empty title={d.total === 0 ? "No projects reported yet" : "No projects match"}>
               {d.total === 0 ? (
                 <>
-                  Run overwatchd on a host (<Link to="/settings">Settings</Link>).
+                  Run overwatchd on a machine (<Link to="/settings">Settings</Link>).
                 </>
               ) : (
                 "Try a different filter or search."

@@ -18,6 +18,10 @@ export type World = {
   siteStatuses?: number[];
   // The backup job's member list, read each time it is asked for.
   backupMembers?: () => string | undefined;
+  // What the token may do on any storage it asks about.
+  permissions?: Record<string, number>;
+  // Backups that Proxmox is working on.
+  backingUp?: object[];
 };
 
 export function world(w: World = {}) {
@@ -43,6 +47,9 @@ export function world(w: World = {}) {
             ],
           },
         };
+      if (path === `${PVE}/nodes/pve/tasks`) return { body: { data: w.backingUp ?? [] } };
+      if (path === `${PVE}/access/permissions`)
+        return { body: { data: { [new URL(c.url).searchParams.get("path") ?? ""]: w.permissions ?? {} } } };
       if (path === `${PVE}/cluster/backup/backup-1`)
         return { body: { data: { vmid: w.backupMembers ? w.backupMembers() : "601,602" } } };
       if (path === `${PVE}/cluster/backup/backup-1/included_volumes`)

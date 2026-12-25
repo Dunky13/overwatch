@@ -6,6 +6,7 @@ import {
   AlertsStatus,
   AuditList,
   CatalogList,
+  ExecutionResult,
   HealthResponse,
   HomelabView,
   HostDetail,
@@ -110,6 +111,42 @@ describe("demo fixtures match the hub contract", () => {
       expect(res?.status).toBe(403);
       expect(ApiErrorX.parse(await res?.json()).message).toBe(READ_ONLY_MESSAGE);
     }
+  });
+
+  it("lets a plan be practised, and says nothing was changed", async () => {
+    const post = (path: string, body: object) => mockResponse(path, { method: "POST", body: JSON.stringify(body) });
+    const plan = Plan.parse(await post("/api/actions/guest.update/plan", { input: { vmids: [102, 107] } })?.json());
+    expect(plan.title).toBe("Update wiki, paperless");
+    const done = await post(`/api/actions/plans/${plan.id}/execute`, { confirmation: plan.confirm })?.json();
+    expect(ExecutionResult.parse(done)).toMatchObject({ dryRun: true, status: "succeeded" });
+    const after = Plan.parse(await mockResponse(`/api/actions/plans/${plan.id}`)?.json());
+    expect(after.status).toBe("dry-run-complete");
+  });
+
+  // What a visitor sees on one page must hold on the next one.
+  it("does not contradict itself", async () => {
+    const get = async <T extends z.ZodType>(path: string, schema: T) => schema.parse(await mockResponse(path)?.json());
+    const { attention, summary } = await get("/api/overview", Overview);
+    const now = await get("/api/activity/now", WhatsGoingOn);
+    const { jobs } = await get("/api/queue", QueueList);
+    const forges = await get("/api/integrations/forges", IntegrationDetail);
+    const count = (state: string) => jobs.filter((j) => j.state === state).length;
+    expect([summary.queueWaiting, now.waiting]).toEqual([count("queued"), count("queued")]);
+    expect(now.running.filter((i) => i.kind === "job")).toHaveLength(count("running"));
+    expect(summary.queueRunning).toBe(count("running"));
+    const repos =
+      forges.snapshot?.id === "forges"
+        ? forges.snapshot.data.forges.flatMap((f) => f.repos.map((r) => r.fullName))
+        : [];
+    for (const item of attention) {
+      if (item.source.type === "repo") expect(repos).toContain(item.source.id);
+      if (item.source.href.startsWith("/hosts/")) expect(item.source.href).toBe(`/hosts/${item.host?.id}`);
+      if (item.source.type === "job") expect(jobs.map((j) => `${j.hostId}:${j.id}`)).toContain(item.source.id);
+    }
+    // Every disk Home would list on a hub, is listed.
+    const { hosts } = await get("/api/hosts", HostList);
+    const full = hosts.filter((h) => (h.diskMaxPercent ?? 0) > 85).map((h) => `disk:${h.id}:${h.diskMaxMount}`);
+    expect(attention.map((i) => i.id)).toEqual(expect.arrayContaining(full));
   });
 
   it("answers an unknown route with a 404 error body and ignores other URLs", async () => {

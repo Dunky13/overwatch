@@ -928,7 +928,8 @@ describe("OPNsense with a least-privilege API user", () => {
     await runtimes.find((r) => r.id === "opnsense")?.poll();
     const detail = (await app.inject({ method: "GET", url: "/api/integrations/opnsense" })).json();
     expect(detail.status.status).toBe("ok");
-    expect(detail.snapshot.data.caddy).toEqual({ domains: [], subdomains: [], handles: [], accessLists: [] });
+    expect(detail.snapshot.data.caddy).toMatchObject({ domains: [], subdomains: [], handles: [], accessLists: [] });
+    expect(detail.snapshot.data.caddy).not.toHaveProperty("sites");
   });
 });
 

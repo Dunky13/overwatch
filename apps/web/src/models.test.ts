@@ -1,4 +1,4 @@
-import { identity, hash } from "./identity.tsx";
+import { identity, hash, SLOTS } from "./identity.tsx";
 import { jobKind, layoutRibbons, ribbons } from "./queueModel.ts";
 import { bucketCounts, projectName, triad } from "./threadStats.ts";
 import { groupColors } from "./pages/Usage.tsx";
@@ -8,7 +8,9 @@ describe("host identity", () => {
   it("is stable and spreads names over slots and glyphs", () => {
     expect(identity("vega")).toEqual(identity("VEGA"));
     const names = ["mbp", "pve-local", "vega", "helm", "europa", "siva", "nas", "pi-1", "pi-2", "pi-3"];
-    expect(new Set(names.map((n) => identity(n).slot)).size).toBeGreaterThanOrEqual(5);
+    expect(new Set(names.map((n) => identity(n).slot)).size).toBe(SLOTS);
+    // Orange, amber, green and red say how something is doing, not which machine it is.
+    for (const n of names) expect(identity(n).color).toMatch(/--id[1-4]/);
     expect(new Set(names.map((n) => identity(n).glyph)).size).toBeGreaterThanOrEqual(5);
     expect(hash("a")).not.toBe(hash("b"));
   });

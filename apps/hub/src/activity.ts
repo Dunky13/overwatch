@@ -14,6 +14,9 @@ import type { allSections } from "./integrations/daemons/hosts.ts";
 type Item = z.infer<typeof ActivityItem>;
 export const ACTIVITY_LIMIT = 48;
 
+const jobFailed = (j: { state: string; exitCode: number | null }) =>
+  !jobCancelled(j.state, j.exitCode) && (/fail|error/i.test(j.state) || Boolean(j.exitCode));
+
 const base = (p: string | null) => p?.split("/").filter(Boolean).at(-1) ?? null;
 
 /** The reported project a thread's working folder belongs to (deepest match), as a Projects page link. */
@@ -64,6 +67,7 @@ export function recentActivity(
           hostId: h.id,
           at,
           href: `/queue?${new URLSearchParams({ job: `${h.id}:${j.id}` })}`,
+          failed: jobFailed(j),
         });
       }
     }
@@ -92,6 +96,7 @@ export function recentActivity(
         hostId: null,
         at: r.startedAt,
         ...(r.htmlUrl ? { href: r.htmlUrl } : {}),
+        failed: r.status === "failure",
       });
     }
   }
@@ -164,7 +169,6 @@ export function whatsGoingOn(
     }
     for (const j of h.sections.agentQueue?.ok ? h.sections.agentQueue.jobs : []) {
       if (j.kind === "lease") continue;
-      const failed = /fail|error/i.test(j.state);
       if (jobWaiting(j)) waiting++;
       // Paused work is neither running nor done; the queue page shows it.
       const running = !j.finishedAt && j.state === "running" && h.online;
@@ -177,13 +181,7 @@ export function whatsGoingOn(
         project: j.project || null,
         where: h.name,
         at,
-        state: running
-          ? "running"
-          : jobCancelled(j.state, j.exitCode)
-            ? "stopped"
-            : failed || j.exitCode
-              ? "failed"
-              : "done",
+        state: running ? "running" : jobCancelled(j.state, j.exitCode) ? "stopped" : jobFailed(j) ? "failed" : "done",
         href: `/queue?${new URLSearchParams({ job: `${h.id}:${j.id}` })}`,
       });
     }

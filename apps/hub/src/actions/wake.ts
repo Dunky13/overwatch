@@ -8,7 +8,7 @@ import { defineAction, PlanError } from "./types.ts";
 export const wakeDevice = defineAction({
   id: "device.wake",
   name: "Wake a device",
-  description: "Send a Wake-on-LAN packet to a saved device, from a host on its own network.",
+  description: "Send a Wake-on-LAN packet to a saved device, from a machine on its own network.",
   integration: "daemons",
   input: z.object({ deviceId: z.uuid() }),
   unavailable: (ctx) => (ctx.db.select().from(wakeDevices).get() ? null : "Save a device on the Homelab page first"),

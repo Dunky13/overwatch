@@ -16,7 +16,7 @@ import {
   HostInfo,
   LlmThread,
   LlmThreadsSample,
-  OsUpdatesSample,
+  OsUpdatesCheck,
   Project,
   ProjectsSample,
   Skill,
@@ -438,6 +438,19 @@ export const ProxmoxSnapshot = z.object({
 });
 
 const CaddyRecord = z.object({ uuid: z.string(), name: z.string(), detail: z.string() });
+export const CaddyRoute = z.object({
+  uuid: z.string(), // the handler
+  subdomain: z.string().nullable(), // null: it hangs on a base domain
+  fqdn: z.string(),
+  hosts: z.array(z.string()),
+  port: z.string().nullable(),
+  // The handler's own switch, that of the names above it, and both together.
+  on: z.boolean(),
+  siteOn: z.boolean(),
+  live: z.boolean(),
+});
+export type CaddyRoute = z.infer<typeof CaddyRoute>;
+
 export const OpnsenseSnapshot = z.object({
   system: z.object({ name: z.string().nullable(), version: z.string().nullable() }),
   firmware: z.object({
@@ -505,6 +518,10 @@ export const OpnsenseSnapshot = z.object({
         }),
       )
       .optional(),
+    // Every handler, switched off ones included, with the ids to change it. Absent for the same reason as `sites`.
+    routes: z.array(CaddyRoute).optional(),
+    // Subdomains without any handler: a name that is still in Caddy with nothing configured behind it.
+    unrouted: z.array(z.object({ uuid: z.string(), fqdn: z.string() })).optional(),
   }),
   // Devices the firewall has seen recently. Optional: needs the "Diagnostics: ARP Table" privilege.
   arp: z.array(z.object({ ip: z.string(), mac: z.string(), vendor: z.string().nullable() })).optional(),
@@ -821,6 +838,8 @@ export const AttentionItem = z.object({
   // The daemon host the item concerns, and for project items the folder on it (absolute, as the daemon reports it).
   host: z.object({ id: z.string(), name: z.string() }).optional(),
   path: z.string().optional(),
+  // Ids of the machines it is also about, when it stands for several or comes from an integration: their pages show it.
+  hosts: z.array(z.string()).optional(),
   // In-app link to the source (web route), e.g. /hosts/<id>.
   source: z.object({
     type: z.enum(["host", "project", "integration", "thread", "job", "guest", "repo"]),
@@ -898,7 +917,7 @@ export const PiUpdate = z.object({
   // Why it cannot be updated from here now, and whether a newer daemon solves that.
   blocked: z.object({ reason: z.string(), oldDaemon: z.boolean() }).nullable(),
   // Null: this machine has not looked yet. `error` when it tried and could not.
-  check: OsUpdatesSample.nullable(),
+  check: OsUpdatesCheck.nullable(),
   // The newest update asked for. `waiting`: its turn has not come, or the machine is off.
   job: z
     .object({
@@ -910,7 +929,22 @@ export const PiUpdate = z.object({
     .nullable(),
 });
 export type PiUpdate = z.infer<typeof PiUpdate>;
-export const PiUpdateList = z.object({ pis: z.array(PiUpdate) });
+
+// Packages that the Pis do not all have in the same version. One that only some of them have is not a difference.
+export const PackageDrift = z.object({
+  // The Pis that were compared, and on how many packages another one has a newer version.
+  compared: z.array(z.object({ name: z.string(), behind: int })),
+  // No package list, or one from before its last update.
+  notCompared: z.array(z.string()),
+  // Packages that at least two of them have.
+  shared: int,
+  // Newest version first.
+  packages: z.array(
+    z.object({ name: z.string(), versions: z.array(z.object({ version: z.string(), on: z.array(z.string()) })) }),
+  ),
+});
+export type PackageDrift = z.infer<typeof PackageDrift>;
+export const PiUpdateList = z.object({ pis: z.array(PiUpdate), drift: PackageDrift });
 
 export const FindingKind = z.enum(["open", "dead-route", "privileged", "identity", "autostart", "service", "host"]);
 export type FindingKind = z.infer<typeof FindingKind>;
@@ -943,6 +977,69 @@ export const WakeDevice = z.object({
 export type WakeDevice = z.infer<typeof WakeDevice>;
 export const WakeDeviceIdParam = z.object({ id: z.uuid() });
 
+// ---------- alignment: containers, DHCP reservations and Caddy routes side by side ----------
+
+const recordId = z.string().regex(/^[A-Za-z0-9-]{1,64}$/); // ends up in a request path
+const guestId = z.number().int().min(100).max(999_999_999);
+export const AlignFix = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("add-reservation"), vmid: guestId }),
+  z.object({ kind: z.literal("rename-reservation"), uuid: recordId }),
+  z.object({ kind: z.literal("delete-reservation"), uuid: recordId }),
+  z.object({ kind: z.literal("set-network"), vmid: guestId }),
+  z.object({ kind: z.literal("route-off"), uuid: recordId }),
+  z.object({ kind: z.literal("route-on"), uuid: recordId }),
+  z.object({ kind: z.literal("delete-route"), uuid: recordId }),
+  z.object({ kind: z.literal("delete-hostname"), uuid: recordId }),
+  // Applies what is already saved on the firewall, after an earlier run saved a change but could not apply it.
+  z.object({ kind: z.literal("apply"), service: z.enum(["kea", "caddy"]) }),
+]);
+export type AlignFix = z.infer<typeof AlignFix>;
+export const alignFixKey = (f: AlignFix): string =>
+  [f.kind, "uuid" in f ? f.uuid : "vmid" in f ? f.vmid : f.service].join(":");
+
+export const AlignProblem = z.object({
+  title: z.string(),
+  detail: z.string(),
+  // null: Overwatch can only point it out.
+  fix: AlignFix.nullable(),
+  // What the fix does besides correcting a record; only "none" is selected beforehand.
+  effect: z.enum(["none", "restart", "delete"]),
+});
+export type AlignProblem = z.infer<typeof AlignProblem>;
+
+export const AlignGuest = z.object({
+  vmid: int,
+  name: z.string(),
+  node: z.string(),
+  status: z.string(),
+  mac: z.string().nullable(),
+  ip: z.string().nullable(),
+  routes: z.array(
+    CaddyRoute.extend({
+      // Overwatch switched it off because the container stopped, and switches it on again when it runs.
+      held: z.boolean(),
+      // Overwatch's own address or its login: never switched off.
+      own: z.boolean(),
+    }),
+  ),
+  problems: z.array(AlignProblem),
+});
+export type AlignGuest = z.infer<typeof AlignGuest>;
+
+export const AlignmentView = z.object({
+  guests: z.array(AlignGuest),
+  // Records without a container.
+  leftovers: z.array(
+    z.object({ what: z.enum(["route", "hostname", "reservation"]), name: z.string(), problem: AlignProblem }),
+  ),
+  notChecked: z.array(z.string()),
+  // Changes that were saved on the firewall by a plan that could not apply them.
+  unapplied: z.array(z.object({ service: z.enum(["kea", "caddy"]), planId: z.string(), title: z.string() })),
+  // Whether routes follow their container (off in dry-run).
+  following: z.boolean(),
+});
+export type AlignmentView = z.infer<typeof AlignmentView>;
+
 export const HomelabView = z.object({
   lanes: z.array(LaneView),
   updates: z.object({
@@ -958,6 +1055,7 @@ export const HomelabView = z.object({
   securityUnchecked: z.array(z.string()),
   devices: z.array(WakeDevice),
   suggestions: z.array(z.object({ name: z.string(), ip: z.string(), mac: z.string(), vendor: z.string().nullable() })),
+  alignment: AlignmentView,
 });
 export type HomelabView = z.infer<typeof HomelabView>;
 
@@ -1070,15 +1168,19 @@ export const Plan = z.object({
   // dry-run-complete: the plan was dry-run executed; make a new plan to run it for real.
   status: z.enum(["planned", "executing", "succeeded", "failed", "expired", "dry-run-complete"]),
   execution: ExecutionResult.nullable(),
-  // While it executes: what the step after the finished ones is doing. Only on a single plan, not in lists.
+  // While it executes: the steps in hand (container updates run side by side). Only on a single plan, not in lists.
   live: z
-    .object({
-      // waiting: another plan of the same action goes first. starting: the machine has not taken the job yet.
-      state: z.enum(["waiting", "starting", "running"]),
-      since: iso,
-      waitsFor: z.string().nullable(),
-      log: z.string(),
-    })
+    .array(
+      z.object({
+        stepId: z.string(),
+        // waiting: another plan goes first, or its machine is full. starting: the machine has not taken the job yet.
+        state: z.enum(["waiting", "starting", "running"]),
+        since: iso,
+        // Title of the plan that goes first; null when there is none.
+        waitsFor: z.string().nullable(),
+        log: z.string(),
+      }),
+    )
     .optional(),
 });
 export type Plan = z.infer<typeof Plan>;
@@ -1195,6 +1297,8 @@ export const ActivityItem = z.object({
   hostId: z.string().nullable(),
   at: iso,
   href: z.string().optional(),
+  // A CI run or agent job that ended badly.
+  failed: z.boolean().optional(),
 });
 export const ActivityList = z.object({ items: z.array(ActivityItem) });
 

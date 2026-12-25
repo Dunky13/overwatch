@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { compareK3s, LabelSelector, type PiUpdate } from "@overwatch/protocol";
+import { compareK3s, LabelSelector, type PackageDrift, type PiUpdate } from "@overwatch/protocol";
 import { MemoryRouter } from "react-router";
 import { PodsByNode, selects } from "./pages/Cluster.tsx";
 import { PiUpdates } from "./pages/PiUpdates.tsx";
@@ -85,11 +85,13 @@ describe("pods by node", () => {
     const user = userEvent.setup();
     render(
       <QueryClientProvider client={new QueryClient()}>
-        <PodsByNode k={k} />
+        <MemoryRouter>
+          <PodsByNode k={k} />
+        </MemoryRouter>
       </QueryClientProvider>,
     );
     expect(screen.getByText("vega").closest("summary")).toHaveTextContent("control plane");
-    expect(screen.getByText("lyra").closest("details")).toHaveAttribute("open"); // has a pod not ready
+    expect(screen.getByText("lyra").closest("summary")).toHaveTextContent("1 pod · 1 not ready");
     const vega = screen.getByText("vega").closest("details");
     if (!vega) throw new Error("no vega group");
     await user.click(screen.getByText("vega"));
@@ -127,13 +129,14 @@ describe("system updates of the Pis", () => {
   const off = { online: false, asleep: true, check: null };
   const at = new Date().toISOString();
 
-  function show(pis: PiUpdate[]) {
+  const noDrift: PackageDrift = { compared: [], notCompared: [], shared: 0, packages: [] };
+  function show(pis: PiUpdate[], drift = noDrift) {
     const calls: { url: string; body: string }[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
         if (init?.method === "POST") calls.push({ url, body: typeof init.body === "string" ? init.body : "" });
-        const body = url === "/api/cluster/updates" || url.endsWith("/cancel") ? { pis } : { hosts: [] };
+        const body = url === "/api/cluster/updates" || url.endsWith("/cancel") ? { pis, drift } : { hosts: [] };
         return Promise.resolve(new Response(JSON.stringify(body)));
       }),
     );
@@ -199,6 +202,39 @@ describe("system updates of the Pis", () => {
       }),
     ]);
     expect(await screen.findByText(/does not accept updates/)).toBeInTheDocument();
+  });
+
+  it("says which Pis have older packages, and never calls Pis it did not compare the same", async () => {
+    const pis = [pi("lyra"), pi("vega"), pi("perseus", off)];
+    const both = [
+      { name: "lyra", behind: 0 },
+      { name: "vega", behind: 0 },
+    ];
+    show(pis, {
+      compared: [{ name: "lyra", behind: 1 }, ...both.slice(1)],
+      notCompared: ["perseus"],
+      shared: 600,
+      packages: [
+        {
+          name: "openssl",
+          versions: [
+            { version: "3.5.4-1", on: ["vega"] },
+            { version: "3.5.1-1", on: ["lyra"] },
+          ],
+        },
+      ],
+    });
+    expect(await screen.findByText("1 of 600 packages differ")).toBeInTheDocument();
+    expect(screen.getByText(/Older versions on lyra \(1\)\.$/)).toBeInTheDocument();
+    expect(screen.getByText(/Not compared, no current package list: perseus\./)).toBeInTheDocument();
+    expect(screen.getByRole("row", { name: /openssl 3\.5\.4-1 on vega\s*3\.5\.1-1 on lyra/ })).toBeInTheDocument();
+    cleanup();
+    show(pis, { compared: both, notCompared: ["perseus"], shared: 600, packages: [] });
+    expect(await screen.findByText("The same")).toBeInTheDocument();
+    cleanup();
+    show(pis, { ...noDrift, notCompared: ["lyra", "vega", "perseus"] });
+    expect(await screen.findByText(/Nothing to compare yet/)).toBeInTheDocument();
+    expect(screen.queryByText("The same")).toBeNull();
   });
 
   it("lets a waiting update be taken back, not one that runs", async () => {

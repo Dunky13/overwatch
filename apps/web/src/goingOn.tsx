@@ -18,11 +18,13 @@ const STATE: Record<GoingOn["state"], [glyph: string, tone: string, word: string
   failed: ["■", "bad", "Failed"],
   stopped: ["○", "muted", "Stopped"],
 };
+// Home lists a failed agent job as something to look at, not as urgent.
+const JOB_FAILED: (typeof STATE)["failed"] = ["▲", "warn", "Failed"];
 const SHOWN = 5;
 const HOME_ENDED = 40;
 
 function Row({ item }: { item: GoingOn }) {
-  const [glyph, tone, word] = STATE[item.state];
+  const [glyph, tone, word] = item.kind === "job" && item.state === "failed" ? JOB_FAILED : STATE[item.state];
   const inner = (
     <>
       <span className={`going-state tone-text-${tone}`} aria-hidden="true">
@@ -34,7 +36,7 @@ function Row({ item }: { item: GoingOn }) {
           {item.state === "running" ? <span className="sr-only">{word}: </span> : `${word}: `}
           {KIND[item.kind]}
           {item.project ? ` in ${item.project}` : ""}
-          {item.kind === "action" ? "" : `, on ${item.where}`}
+          {item.kind === "action" || !item.where ? "" : `, on ${item.where}`}
         </span>
       </span>
       <span className="going-age muted small">
@@ -80,21 +82,21 @@ function Rows({ items, label }: { items: GoingOn[]; label: string }) {
   );
 }
 
-export function GoingOnSections({ running, waiting, ended }: Now) {
+export function GoingOnSections({ running, waiting, ended, queue = "/queue" }: Now & { queue?: string }) {
   return (
     <>
       <Section
         title="Running now"
         aside={
           waiting > 0 ? (
-            <Link className="small" to="/queue">
+            <Link className="small" to={queue}>
               {waiting} more waiting
             </Link>
           ) : null
         }
       >
         {running.length === 0 ? (
-          <p className="muted">No agent, job or CI run is busy.</p>
+          <p className="muted">Nothing is running.</p>
         ) : (
           <Rows items={running} label="Running now, newest first" />
         )}

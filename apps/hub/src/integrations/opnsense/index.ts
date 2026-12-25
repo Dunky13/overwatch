@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { OpnsenseSnapshot } from "@overwatch/protocol";
+import type { CaddyRoute, OpnsenseSnapshot } from "@overwatch/protocol";
 import { createHttpClient, type HttpClient } from "../../http.ts";
 import { defineIntegration } from "../define.ts";
 
@@ -175,7 +175,46 @@ export function caddySites(input: {
   ].filter((s) => s.upstreams.length > 0);
 }
 
+/** Every handler with its hostname, and the subdomains that have none. */
+export function caddyRoutes(input: { domains: RowT[]; subdomains: RowT[]; handles: RowT[] }) {
+  const domains = new Map(input.domains.map((d) => [d.uuid, d]));
+  const subs = new Map(input.subdomains.map((s) => [s.uuid, s]));
+  const routes = input.handles.map((h): CaddyRoute => {
+    const sub = field(h, "subdomain");
+    const site = sub ? subs.get(sub) : domains.get(field(h, "reverse") ?? "");
+    const parent = sub ? domains.get((site && field(site, "reverse")) ?? "") : site;
+    const siteOn = site !== undefined && on(site) && parent !== undefined && on(parent);
+    return {
+      uuid: h.uuid,
+      subdomain: sub,
+      fqdn: (site && field(site, "FromDomain")) ?? h.uuid,
+      hosts: (field(h, "ToDomain") ?? "").split(",").flatMap((x) => (x.trim() ? [x.trim()] : [])),
+      port: field(h, "ToPort"),
+      on: on(h),
+      siteOn,
+      live: on(h) && siteOn,
+    };
+  });
+  const used = new Set(routes.map((r) => r.subdomain));
+  const unrouted = input.subdomains
+    .filter((s) => !used.has(s.uuid))
+    .map((s) => ({ uuid: s.uuid, fqdn: field(s, "FromDomain") ?? s.uuid }));
+  return { routes, unrouted };
+}
+
 const Arp = z.array(z.looseObject({ ip: z.string(), mac: z.string(), manufacturer: z.string().optional() }));
+
+const toArp = (a: z.infer<typeof Arp>[number]) => ({
+  ip: a.ip,
+  mac: a.mac.toLowerCase(),
+  vendor: a.manufacturer || null,
+});
+const toLease = (l: z.infer<typeof Leases>["rows"][number]) => ({
+  ip: field(l, "address") ?? "",
+  mac: (field(l, "hwaddr", "hw_address") ?? "").toLowerCase(),
+  hostname: field(l, "hostname"),
+  state: field(l, "state"),
+});
 
 export const OPNSENSE = {
   keaReservations: "/kea/dhcpv4/search_reservation",
@@ -186,6 +225,24 @@ export const OPNSENSE = {
   caddyHandles: "/caddy/reverse_proxy/search_handle",
   caddyAccessLists: "/caddy/reverse_proxy/search_access_list",
 } as const;
+
+/** The records that name or reach a container, read now. Unlike the poll it fails when Caddy cannot be read. */
+export async function readRecords(client: HttpClient) {
+  const [reservations, leases, domains, subdomains, handles, arp] = await Promise.all([
+    client.get(OPNSENSE.keaReservations, Rows),
+    client.get("/kea/leases4/search", Leases),
+    client.get(OPNSENSE.caddyDomains, Rows),
+    client.get(OPNSENSE.caddySubdomains, Rows),
+    client.get(OPNSENSE.caddyHandles, Rows),
+    client.get("/diagnostics/interface/get_arp", Arp).catch(() => null),
+  ]);
+  return {
+    keaReservations: reservations.rows.map(toReservation),
+    keaLeases: leases.rows.map(toLease),
+    arp: arp?.map(toArp),
+    caddy: caddyRoutes({ domains: domains.rows, subdomains: subdomains.rows, handles: handles.rows }),
+  };
+}
 
 export const opnsense = defineIntegration({
   id: "opnsense",
@@ -255,12 +312,7 @@ export const opnsense = defineIntegration({
         lossPercent: num(g.loss ?? null),
       })),
       interfaces: interfacesOf(ifs),
-      keaLeases: leases.rows.map((l) => ({
-        ip: field(l, "address") ?? "",
-        mac: (field(l, "hwaddr", "hw_address") ?? "").toLowerCase(),
-        hostname: field(l, "hostname"),
-        state: field(l, "state"),
-      })),
+      keaLeases: leases.rows.map(toLease),
       keaReservations: resv.rows.map(toReservation).map(({ subnet: _s, ...r }) => r),
       unboundOverrides: overrides.rows.map(toOverride),
       caddy: {
@@ -278,8 +330,11 @@ export const opnsense = defineIntegration({
                 accessLists: acls.rows,
               })
             : undefined,
+        ...(domains && subs && handles
+          ? caddyRoutes({ domains: domains.rows, subdomains: subs.rows, handles: handles.rows })
+          : {}),
       },
-      arp: arp?.map((a) => ({ ip: a.ip, mac: a.mac.toLowerCase(), vendor: a.manufacturer || null })),
+      arp: arp?.map(toArp),
       services: services.rows.map((s) => ({
         name: s.name,
         description: s.description ?? null,

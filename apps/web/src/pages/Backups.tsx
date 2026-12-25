@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import type { z } from "zod";
 import { BACKUP_STALE_DAYS, backupsWorstFirst, type ProxmoxSnapshot } from "@overwatch/protocol";
 import { absTime } from "../format.ts";
+import { HostLink } from "../links.tsx";
 import { PlanButton } from "../planButton.tsx";
 import { Badge, Empty, Section, Time, type Tone } from "../ui.tsx";
 
@@ -14,11 +15,11 @@ export const staleBackup = (iso: string | null, now = Date.now()): boolean =>
   !iso || now - Date.parse(iso) > BACKUP_STALE_DAYS * DAY_MS;
 
 type BackupInfo = NonNullable<Snap["backups"]>["guests"][number];
-/** How one container's backup is doing, and the words for it when it is not fine. */
+/** How one container's backup is doing, and the words for it when it is not fine. As serious as Home says it is. */
 export function backupState(b: BackupInfo, now = Date.now()): { tone: Tone; problem: string | null } {
-  if (b.lastAttempt && !b.lastAttempt.ok) return { tone: "bad", problem: "Backup failed" };
+  if (b.lastAttempt && !b.lastAttempt.ok) return { tone: "warn", problem: "Backup failed" };
   if (!b.lastOkAt && !b.known) return { tone: "muted", problem: null };
-  if (!b.lastOkAt) return { tone: "bad", problem: "No backup" };
+  if (!b.lastOkAt) return { tone: "warn", problem: "No backup" };
   if (staleBackup(b.lastOkAt, now)) return { tone: "warn", problem: "Backup is old" };
   if (b.job === "disabled") return { tone: "warn", problem: "Backup job is off" };
   if (b.job === "none") return { tone: "warn", problem: "In no backup job" };
@@ -76,7 +77,7 @@ export function BackupsSection({ p, now = new Date() }: { p: Snap; now?: Date })
             </span>
           </span>
           <span className="pair-end">
-            <Badge tone={j.enabled ? "ok" : "bad"}>{j.enabled ? "On" : "Switched off"}</Badge>
+            <Badge tone={j.enabled ? "ok" : allOff ? "bad" : "warn"}>{j.enabled ? "On" : "Switched off"}</Badge>
             {j.enabled ? null : (
               <PlanButton
                 actionId="proxmox.backup-job"
@@ -168,15 +169,22 @@ export function BackupsSection({ p, now = new Date() }: { p: Snap; now?: Date })
                 <li key={g.vmid} className="row pair-row">
                   <span className="row-main">
                     <strong>
-                      {guest ? <Link to={`/homelab/guests/${g.vmid}`}>{guest.name}</Link> : `ID ${g.vmid}`}
+                      {guest ? (
+                        <Link className="row-open" to={`/homelab/guests/${g.vmid}`}>
+                          {guest.name}
+                        </Link>
+                      ) : (
+                        `ID ${g.vmid}`
+                      )}
                     </strong>
                     <span className="muted small">
-                      {[
-                        guest ? `${guest.type === "lxc" ? "LXC" : "VM"} ${g.vmid} on ${guest.node}` : null,
-                        JOB_TEXT[g.job],
-                      ]
-                        .filter(Boolean)
-                        .join(" · ")}
+                      {guest ? (
+                        <>
+                          {guest.type === "lxc" ? "LXC" : "VM"} {g.vmid} on{" "}
+                          <HostLink name={guest.node}>{guest.node}</HostLink> ·{" "}
+                        </>
+                      ) : null}
+                      {JOB_TEXT[g.job]}
                     </span>
                   </span>
                   <span className="pair-end">
@@ -187,12 +195,12 @@ export function BackupsSection({ p, now = new Date() }: { p: Snap; now?: Date })
                     ) : !g.known ? (
                       <Badge tone="muted">Not known</Badge>
                     ) : (
-                      <Badge tone="bad">Never</Badge>
+                      <Badge tone="warn">Never</Badge>
                     )}
                     {failed ? (
-                      <span className="small field-error">
+                      <Badge tone="warn">
                         failed <Time iso={failed.at} />
-                      </span>
+                      </Badge>
                     ) : null}
                     {g.lastOkStorage ? <span className="muted small">to {g.lastOkStorage}</span> : null}
                     {g.lastOkAt && !g.known ? <span className="muted small">history incomplete</span> : null}

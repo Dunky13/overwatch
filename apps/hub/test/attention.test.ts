@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import type { DaemonReport, HostSummary, IntegrationSnapshot, IntegrationStatus, Project } from "@overwatch/protocol";
+import type {
+  DaemonReport,
+  HostSummary,
+  IntegrationSnapshot,
+  IntegrationStatus,
+  PiUpdate,
+  Project,
+} from "@overwatch/protocol";
 import { computeAttention, DAY_MS, type AttentionHost, type AttentionInput } from "../src/attention.ts";
 import { openDb, migrateDb } from "../src/db/client.ts";
 import { queryMetrics, rollupAndPrune, writeSamples, RAW_RETENTION_MS } from "../src/metrics.ts";
@@ -89,7 +96,45 @@ const project = (name: string, git: Partial<Git>, lastModified = ago(DAY_MS)) =>
 const withProjects = (...projects: ReturnType<typeof project>[]) =>
   host({ projects: { ok: true, roots: [], projects } });
 
+const DEVICE = {
+  id: "d",
+  name: "n",
+  hostname: "nas",
+  os: "linux",
+  addresses: [],
+  online: true,
+  lastSeen: null,
+  authorized: true,
+  keyExpiry: new Date(now.getTime() + 5 * DAY_MS).toISOString(),
+  keyExpiryDisabled: false,
+  updateAvailable: false,
+  tags: [],
+};
+
 describe("attention rules", () => {
+  it("names the machines a Tailscale key or a grouped update row is about, for their own pages", () => {
+    const h = host({});
+    const device = { ...DEVICE, hostname: `${h.summary.name}.lan` };
+    const [key] = run({ hosts: [h], snapshots: [{ id: "tailscale", data: { devices: [device] } }] });
+    expect(key).toMatchObject({
+      kind: "tailscale-key",
+      hosts: [h.summary.id],
+      detail: expect.stringMatching(/^Until \d{4}-\d\d-\d\d$/),
+    });
+    const pi = (hostId: string, security: number): PiUpdate => ({
+      hostId,
+      name: hostId,
+      online: true,
+      asleep: false,
+      controlPlane: false,
+      blocked: null,
+      check: { ok: true, checkedAt: ago(0), pending: security, security, removes: [], refreshError: null },
+      job: null,
+    });
+    const [updates] = run({ piUpdates: [pi("a", 2), pi("b", 0), pi("c", 1)] });
+    expect(updates).toMatchObject({ kind: "pi-security-updates", hosts: ["a", "c"] });
+  });
+
   it("flags uncommitted changes only when older than 3 days", () => {
     expect(kinds({ hosts: [withProjects(project("fresh", { modified: 1 }, ago(DAY_MS)))] })).not.toContain(
       "uncommitted",
@@ -723,7 +768,7 @@ describe("CI queue health", () => {
     ]);
     expect(items.find((i) => i.title.startsWith("o/r"))).toMatchObject({
       detail: "git, branch main",
-      source: { type: "repo", id: "o/r", href: "/dev" },
+      source: { type: "repo", id: "o/r", href: "/dev?repo=git%3Ao%2Fr" },
     });
   });
   it("ignores completed runs, runs without a queue time and runs not waiting for a runner", () => {

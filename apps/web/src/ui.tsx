@@ -1,6 +1,6 @@
 import type { UseQueryResult } from "@tanstack/react-query";
 import { safeHref } from "./url.ts";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApiFailure } from "./api.ts";
 import { absTime, relTime } from "./format.ts";
 import type { Point } from "./series.ts";
@@ -30,6 +30,9 @@ export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
 }
 
 export function PageHeader({ title, children, lede }: { title: string; children?: ReactNode; lede?: string }) {
+  useEffect(() => {
+    document.title = `${title} · Overwatch`;
+  }, [title]);
   return (
     <header className="page-head">
       <div>
@@ -125,8 +128,9 @@ export function Section({
 export function Meter({
   value,
   label,
-  warnAt = 70,
-  badAt = 90,
+  // The levels at which Home calls a full disk a problem.
+  warnAt = 85,
+  badAt = 95,
   peak,
 }: {
   value: number;

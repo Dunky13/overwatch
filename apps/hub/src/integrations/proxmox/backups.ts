@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ProxmoxSnapshot } from "@overwatch/protocol";
+import { BACKUP_STALE_DAYS, type ProxmoxSnapshot } from "@overwatch/protocol";
 import type { HttpClient } from "../../http.ts";
 
 type Backups = NonNullable<z.infer<typeof ProxmoxSnapshot>["backups"]>;
@@ -78,6 +78,8 @@ export type LogCache = Map<string, LogSummary>;
 const defaultCache: LogCache = new Map();
 const LOG_CACHE_MAX = 2000;
 const LOG_CONCURRENCY = 4;
+
+const WEEK_SEC = BACKUP_STALE_DAYS * 86_400;
 
 type Task = z.infer<typeof VzdumpTask> & { node: string; endtime: number };
 
@@ -190,9 +192,15 @@ export async function collectBackups(
   const lastRuns = onlineNodes.flatMap((node) => {
     // The newest run, job or single guest: a scheduled job covering one guest on a node also carries that guest's id.
     // A streamed one kept no backup, so it must not hide a failed job before it.
-    const run = finished
+    const runs = finished
       .filter((t) => t.node === node && !cache.get(t.upid)?.streamed)
-      .toSorted((a, b) => b.endtime - a.endtime)[0];
+      .toSorted((a, b) => b.endtime - a.endtime);
+    const newest = runs[0];
+    // One container's good backup ("Back up now") says nothing about the others a job failed on before it.
+    const job = runs.find((t) => t.id === "");
+    const hides =
+      newest && job && succeeded(newest.status) && !succeeded(job.status) && newest.endtime - job.endtime < WEEK_SEC;
+    const run = hides ? job : newest;
     return run
       ? [
           {

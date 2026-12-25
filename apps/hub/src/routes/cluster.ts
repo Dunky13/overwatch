@@ -8,6 +8,7 @@ import { executorJobs } from "../db/schema.ts";
 import { HttpError } from "../http.ts";
 import { listHosts } from "../integrations/daemons/hosts.ts";
 import { toJson } from "../json.ts";
+import { packageDrift } from "../packageDrift.ts";
 import { piUpdates } from "../piUpdates.ts";
 import { actorOf } from "./guards.ts";
 
@@ -15,7 +16,10 @@ const MAX_CHARS = 256 * 1024;
 
 export const clusterRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance, { deps }) => {
   const app = instance.withTypeProvider<ZodTypeProvider>();
-  const updates = () => ({ pis: piUpdates(deps.db, listHosts(deps.db, deps.now())) });
+  const updates = () => {
+    const pis = piUpdates(deps.db, listHosts(deps.db, deps.now()));
+    return { pis, drift: packageDrift(deps.db, pis) };
+  };
 
   app.get("/api/cluster/updates", { schema: { response: { 200: PiUpdateList } } }, async () => updates());
 

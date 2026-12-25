@@ -449,9 +449,11 @@ function PrintForm({ onDone, options }: { onDone: () => void; options: Option[] 
       {file && type && !problem ? (
         <Preview file={file} type={type} s={s} defaultSize={size?.default ?? "A4"} note={note} />
       ) : null}
-      <button type="submit" className="btn btn-primary" disabled={!ok || busy}>
-        {busy ? "Sending…" : "Print"}
-      </button>
+      <div className="print-send">
+        <button type="submit" className="btn btn-primary" disabled={!ok || busy}>
+          {busy ? "Sending…" : "Print"}
+        </button>
+      </div>
     </form>
   );
 }

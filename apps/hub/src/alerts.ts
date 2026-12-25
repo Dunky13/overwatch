@@ -21,8 +21,8 @@ export const atLeast = (s: Severity, min: Severity) => RANK[s] <= RANK[min];
 // Shown on the dashboard but never pushed: a failed agent job is routine (a red test run), not a page (owner, 2026-12-17).
 // A long CI run is usually a slow build or a hung job the dashboard shows; only a stuck queue is worth a push.
 const DASHBOARD_ONLY = new Set(["agent-job-failed", "ci-running-long"]);
-// Pushed whatever the severity threshold: a finished 3D print is info, but it is exactly what the phone is for.
-const ALWAYS_PUSH = new Set(["printer3d-finished"]);
+// Pushed whatever the severity threshold: not urgent, but exactly what the phone is for. A pairing code expires in an hour.
+const ALWAYS_PUSH = new Set(["printer3d-finished", "pairing-pending"]);
 
 /** The identity an alert is tracked by: the item's group when it has one (e.g. a workload's pods), else its id. */
 export const alertKey = (i: AttentionItem): string => i.group ?? i.id;

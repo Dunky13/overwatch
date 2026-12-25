@@ -10,12 +10,13 @@ import type {
   OpnsenseSnapshot,
   PodLogs,
   Overview,
+  PiUpdateList,
   Printer3dSnapshot,
   PrinterInfo,
   ProxmoxSnapshot,
   TailscaleSnapshot,
 } from "@overwatch/protocol";
-import { DAY, GIB, HOUR, MIN, ago, ahead, hostSummaries, projects, queueList } from "./fixtures.ts";
+import { DAY, GIB, HOUR, MIN, ago, ahead, hostSummaries, projects, queueList, projectAt } from "./fixtures.ts";
 
 // ---------- Proxmox ----------
 
@@ -318,6 +319,14 @@ export const forges: z.input<typeof ForgesSnapshot> = {
           htmlUrl: "https://git.example.com/acme/acme-web/pulls/214",
         },
         {
+          repo: "acme/acme-web",
+          number: 209,
+          title: "Checkout: retry a declined card",
+          author: "demo",
+          updatedAt: ago(9 * HOUR),
+          htmlUrl: "https://git.example.com/acme/acme-web/pulls/209",
+        },
+        {
           repo: "acme/ledger-api",
           number: 88,
           title: "Batch import: validate rows",
@@ -386,9 +395,9 @@ const pod = (
 
 export const k3s: z.input<typeof K3sSnapshot> = {
   nodes: [
-    node("dune", true, 0.7, 8, 3.9, 9),
-    node("ember", false, 1.6, 4, 3.1, 7),
-    node("glade", false, 0.4, 4, 1.8, 4),
+    node("dune", true, 0.7, 8, 3.9, 4),
+    node("ember", false, 1.6, 4, 3.1, 3),
+    node("glade", false, 0.4, 4, 1.8, 2),
   ],
   pods: [
     pod("kube-system", "coredns-6d8c4cb4d-xk2lp", "dune", "Running", 1, 0, ["coredns"]),
@@ -396,7 +405,7 @@ export const k3s: z.input<typeof K3sSnapshot> = {
     pod("kube-system", "metrics-server-5c7f6d8b4-lm4rn", "dune", "Running", 1, 1, ["metrics-server"]),
     pod("apps", "wiki-0", "ember", "Running", 1, 0, ["wiki"]),
     pod("apps", "uptime-kuma-7b5d9c4f6-r8v2s", "ember", "Running", 1, 0, ["uptime-kuma"]),
-    pod("apps", "feed-reader-5d6c8f7b9-n4t7j", "glade", "Running", 1, 2, ["reader", "sidecar"]),
+    pod("apps", "feed-reader-5d6c8f7b9-n4t7j", "glade", "Running", 2, 2, ["reader", "sidecar"]),
     pod("apps", "mqtt-broker-6c9f8d7b5-p2x8k", "glade", "Running", 1, 0, ["mosquitto"]),
     pod("monitoring", "node-exporter-4tqmz", "dune", "Running", 1, 0, ["node-exporter"]),
     pod("monitoring", "photo-sync-28934100-h7k2d", "ember", "Running", 0, 14, ["sync"]),
@@ -611,15 +620,16 @@ const attn = (
   detail: string,
   type: "host" | "project" | "integration" | "job" | "guest" | "repo",
   href: string,
-  extra: object = {},
+  extra: { subject?: string; host?: { id: string; name: string }; path?: string } = {},
 ) => ({
   id,
   severity,
   kind,
   title,
   detail,
-  source: { type, id, href },
-  ...extra,
+  source: { type, id: extra.subject ?? id, href },
+  ...(extra.host ? { host: extra.host } : {}),
+  ...(extra.path ? { path: extra.path } : {}),
 });
 const running = proxmox.guests.filter((g) => g.status === "running").length;
 
@@ -627,23 +637,44 @@ export const overview: z.input<typeof Overview> = {
   generatedAt: ago(5_000),
   attention: [
     attn(
-      "host-offline-fjord",
-      "critical",
-      "host-offline",
-      "fjord is offline",
-      "No report for 3 hours.",
+      "host-silent:fjord",
+      "warn",
+      "host-silent",
+      "fjord stopped reporting",
+      "No report for 3 hours",
       "host",
       "/hosts/fjord",
       { host: { id: "fjord", name: "fjord" } },
     ),
     attn(
-      "ci-ledger-api",
+      "ci:forge:acme/ledger-api",
       "critical",
       "ci-failing",
       "CI is failing on acme/ledger-api",
       "Run 311 on main failed after 2m 22s.",
       "repo",
-      "/dev",
+      "/dev?repo=forge%3Aacme%2Fledger-api",
+      { subject: "acme/ledger-api" },
+    ),
+    attn(
+      "disk:borealis:/data",
+      "warn",
+      "disk-full",
+      "borealis: /data is 88% full",
+      "480 GB free of 4 TB",
+      "host",
+      `/storage?${new URLSearchParams({ disk: "host:borealis:/data" })}`,
+      { host: { id: "borealis", name: "borealis" } },
+    ),
+    attn(
+      "job-failed:atlas:211",
+      "warn",
+      "agent-job-failed",
+      "Agent job failed: terraform plan",
+      "infra-gitops, exit 1 on atlas",
+      "job",
+      "/queue?job=atlas%3A211",
+      { subject: "atlas:211", host: { id: "atlas", name: "atlas" } },
     ),
     attn(
       "backup-103",
@@ -652,7 +683,7 @@ export const overview: z.input<typeof Overview> = {
       "git (103) has no backup for 11 days",
       "The nightly job failed 8 hours ago.",
       "guest",
-      "/homelab",
+      "/homelab/guests/103",
     ),
     attn(
       "pod-photo-sync",
@@ -661,10 +692,19 @@ export const overview: z.input<typeof Overview> = {
       "photo-sync is crash-looping",
       "monitoring/photo-sync restarted 14 times on ember.",
       "integration",
-      "/cluster",
+      `/cluster?${new URLSearchParams({ pod: "monitoring/photo-sync-28934100-h7k2d" })}`,
     ),
     attn(
-      "throttle-ember",
+      "pairing:glade",
+      "warn",
+      "pairing-pending",
+      "New machine waiting to pair: glade",
+      "Compare code 482913 with the one shown on the machine, then approve or reject",
+      "host",
+      "/hosts?pairing=glade",
+    ),
+    attn(
+      "pi-throttled:ember",
       "warn",
       "pi-throttled",
       "ember is under-voltage",
@@ -683,27 +723,27 @@ export const overview: z.input<typeof Overview> = {
       "/homelab#updates",
     ),
     attn(
-      "drift-borealis",
-      "warn",
+      "config-drift:borealis",
+      "info",
       "config-drift",
-      "borealis has a different CLAUDE.md",
-      "atlas has a newer copy; 1 file missing, 1 skill missing.",
+      "Agent config on borealis differs from atlas: 1 file, 1 skill",
+      "~/.claude/CLAUDE.md (differs), skill api-design (missing)",
       "host",
       "/hosts/borealis",
       { host: { id: "borealis", name: "borealis" } },
     ),
     attn(
-      "dirty-acme-web",
-      "info",
-      "project-dirty",
+      "dirty:atlas:/Users/demo/code/acme-web",
+      "warn",
+      "uncommitted",
       "acme-web has uncommitted changes",
       "3 modified, 1 untracked on atlas.",
       "project",
-      "/projects",
+      projectAt("atlas", "acme-web"),
       { host: { id: "atlas", name: "atlas" }, path: "/Users/demo/code/acme-web" },
     ),
     attn(
-      "outdated-borealis",
+      "daemon-outdated:borealis",
       "info",
       "daemon-outdated",
       "borealis runs an older daemon",
@@ -745,6 +785,29 @@ const update = (vmid: number, name: string, node: string, slug: string, version:
   appUpdate: version !== latest,
   error: null,
 });
+const aligned = (vmid: number, name: string, node: string, n: number) => ({
+  vmid,
+  name,
+  node,
+  status: "running",
+  mac: `02:00:5e:10:0a:${n}`,
+  ip: `10.42.10.${n}`,
+  routes: [
+    {
+      uuid: `c-h${vmid}`,
+      subdomain: `c-s${vmid}`,
+      fqdn: `${name}.lab.example.net`,
+      hosts: [`10.42.10.${n}`],
+      port: "8080",
+      on: true,
+      siteOn: true,
+      live: true,
+      held: false,
+      own: false,
+    },
+  ],
+  problems: [],
+});
 export const homelab: z.input<typeof HomelabView> = {
   lanes: [],
   updates: {
@@ -759,51 +822,121 @@ export const homelab: z.input<typeof HomelabView> = {
   securityUnchecked: [],
   devices: [],
   suggestions: [],
+  alignment: {
+    guests: [
+      aligned(102, "wiki", "cirrus", 12),
+      {
+        ...aligned(107, "paperless", "cumulus", 17),
+        problems: [
+          {
+            title: "Reserved as documents",
+            detail: "The DHCP reservation of 10.42.10.17 should say paperless.",
+            fix: { kind: "rename-reservation", uuid: "r-0107" },
+            effect: "none",
+          },
+        ],
+      },
+    ],
+    leftovers: [
+      {
+        what: "hostname",
+        name: "old-notes.lab.example.net",
+        problem: {
+          title: "Has no route",
+          detail: "The name is still in Caddy, but nothing is set up behind it.",
+          fix: { kind: "delete-hostname", uuid: "c-s3" },
+          effect: "delete",
+        },
+      },
+    ],
+    notChecked: [],
+    unapplied: [],
+    following: false,
+  },
 };
+
+// The same jobs as on the Agent queue page, so the two never disagree.
+const jobsNow = queueList.jobs
+  .filter((j) => j.startedAt !== null)
+  .map((j) => ({
+    id: `job:${j.hostId}:${j.id}`,
+    kind: "job" as const,
+    title: j.title ?? `Job ${j.id}`,
+    project: j.project?.split("/").at(-1) ?? null,
+    where: j.hostName,
+    at: j.finishedAt ?? j.startedAt ?? ago(0),
+    state: j.finishedAt === null ? ("running" as const) : j.exitCode === 0 ? ("done" as const) : ("failed" as const),
+    href: `/queue?${new URLSearchParams({ job: `${j.hostId}:${j.id}` })}`,
+  }));
 
 export const goingOn: z.input<typeof WhatsGoingOn> = {
   running: [
     {
-      id: "t1",
+      id: "thread:atlas:atlas-1",
       kind: "thread",
       title: "Add CSV batch import",
       project: "ledger-api",
       where: "atlas",
       at: ago(8 * MIN),
       state: "running",
-      href: "/dev",
+      href: projectAt("atlas", "ledger-api"),
     },
-    {
-      id: "j1",
-      kind: "job",
-      title: "cargo test --workspace",
-      project: "render-farm",
-      where: "borealis",
-      at: ago(11 * MIN),
-      state: "running",
-      href: "/queue",
-    },
+    ...jobsNow.filter((j) => j.state === "running"),
   ],
-  waiting: 1,
+  waiting: queueList.jobs.filter((j) => j.kind !== "lease" && j.state === "queued").length,
   ended: [
+    ...jobsNow.filter((j) => j.state !== "running"),
     {
-      id: "c1",
+      id: "ci:forge:acme/ledger-api:311",
       kind: "ci",
       title: "CI of ledger-api, main",
       project: "acme/ledger-api",
       where: "forge",
       at: ago(70 * MIN),
       state: "failed",
+      href: "https://git.example.com/acme/ledger-api/actions/runs/311",
     },
     {
-      id: "t2",
+      id: "thread:atlas:atlas-2",
       kind: "thread",
       title: "Invoice export button",
       project: "acme-web",
       where: "atlas",
       at: ago(3 * HOUR),
       state: "done",
-      href: "/dev",
+      href: projectAt("atlas", "acme-web"),
     },
   ],
+};
+
+const pi = (name: string, pending: number, security: number, more: object = {}) => ({
+  hostId: name,
+  name,
+  online: true,
+  asleep: false,
+  controlPlane: false,
+  blocked: null,
+  check: { ok: true as const, checkedAt: ago(2 * HOUR), pending, security, removes: [], refreshError: null },
+  job: null,
+  ...more,
+});
+export const piUpdates: z.input<typeof PiUpdateList> = {
+  pis: [pi("ember", 23, 4), pi("dune", 0, 0, { controlPlane: true })],
+  drift: {
+    compared: [
+      { name: "ember", behind: 1 },
+      { name: "dune", behind: 0 },
+    ],
+    notCompared: [],
+    shared: 611,
+    packages: [
+      {
+        name: "openssl",
+        versions: [
+          { version: "3.0.17-1", on: ["dune"] },
+          { version: "3.0.16-1", on: ["ember"] },
+        ],
+      },
+    ],
+  },
 };

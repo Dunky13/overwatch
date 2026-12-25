@@ -5,10 +5,12 @@ import { type OpnsenseSnapshot, type TailscaleDevice, volumeKey } from "@overwat
 import { ProxmoxGate, OpnsenseGate, TailscaleGate } from "../gate.tsx";
 import { bytes, percent, ratioPercent, relTime, uptime } from "../format.ts";
 import { gatewayUp, useOpnsenseData, useProxmoxData } from "../integrations.ts";
+import { HostLink, useLinkedRow } from "../links.tsx";
 import { useHomelab, useIgnoredVolumes } from "../queries.ts";
 import { PlanButton } from "../planButton.tsx";
 import { RowMenu } from "../rowMenu.tsx";
 import { MetricChart } from "../metricChart.tsx";
+import { AlignmentTab } from "./HomelabAlignment.tsx";
 import { BackupsSection } from "./Backups.tsx";
 import { gaps, NotChecked } from "./HomelabGuest.tsx";
 import { GuestList } from "./HomelabGuests.tsx";
@@ -38,7 +40,7 @@ function NodesTab() {
                 {p.nodes.map((n) => (
                   <tr key={n.node}>
                     <th scope="row" data-label="Node">
-                      {n.node}
+                      <HostLink name={n.node}>{n.node}</HostLink>
                     </th>
                     <td data-label="Status">
                       <Badge tone={n.status === "online" ? "ok" : "bad"}>{n.status}</Badge>
@@ -72,9 +74,12 @@ function NodesTab() {
                 .map((s) => (
                   <li key={`${s.node}/${s.storage}`}>
                     <span>
-                      {s.storage} <span className="muted small">on {s.node}</span>
+                      {s.storage}{" "}
+                      <span className="muted small">
+                        on <HostLink name={s.node}>{s.node}</HostLink>
+                      </span>
                     </span>
-                    <Meter value={ratioPercent(s.used, s.total)} label={`${s.storage} used`} warnAt={80} badAt={90} />
+                    <Meter value={ratioPercent(s.used, s.total)} label={`${s.storage} used`} />
                     <span className="mono small">
                       {bytes(s.used)} / {bytes(s.total)}
                     </span>
@@ -102,7 +107,9 @@ function NodesTab() {
                         {t.type}
                         <span className="muted small block">{t.user}</span>
                       </th>
-                      <td data-label="Node">{t.node}</td>
+                      <td data-label="Node">
+                        <HostLink name={t.node}>{t.node}</HostLink>
+                      </td>
                       <td data-label="Result">
                         {t.endedAt === null ? (
                           <Badge tone="info">running</Badge>
@@ -353,6 +360,7 @@ const tsAction = (deviceId: string, op: string, text: string, className = "menu-
 );
 
 function Tailscale() {
+  const linked = useLinkedRow("device");
   return (
     <TailscaleGate>
       {(t) =>
@@ -373,9 +381,9 @@ function Tailscale() {
               {t.devices.map((d) => {
                 const k = keyExpiryState(d);
                 return (
-                  <tr key={d.id}>
+                  <tr key={d.id} {...linked(d.id)}>
                     <th scope="row" data-label="Device">
-                      {d.name}
+                      <HostLink name={d.name}>{d.name}</HostLink>
                       <span className="muted small block">
                         {d.os} {d.addresses[0] ?? ""}
                       </span>
@@ -439,6 +447,7 @@ function Tailscale() {
 
 const TITLES = {
   updates: "Updates",
+  alignment: "Alignment",
   security: "Security",
   backups: "Backups",
   nodes: "Proxmox nodes",
@@ -454,7 +463,7 @@ function Containers() {
   return (
     <>
       <PageHeader title="Containers">
-        <Link className="btn btn-primary" to="/homelab/new">
+        <Link className="btn" to="/homelab/new">
           New container
         </Link>
       </PageHeader>
@@ -526,6 +535,10 @@ export function HomelabPage() {
       {id === "updates" ? (
         <Async q={lab} label="Loading updates">
           {(l) => <UpdatesTab updates={l.updates} />}
+        </Async>
+      ) : id === "alignment" ? (
+        <Async q={lab} label="Loading alignment">
+          {(l) => <AlignmentTab view={l.alignment} />}
         </Async>
       ) : id === "security" ? (
         <Security />

@@ -111,7 +111,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
       if (listHosts(db, deps.now()).some((h) => h.row.name === req.body.name)) {
         return reply
           .status(409)
-          .send({ statusCode: 409, error: "Conflict", message: "A host with that name already exists" });
+          .send({ statusCode: 409, error: "Conflict", message: "A machine with that name already exists" });
       }
       assertExecutorAllowed(req.body.roles, req.body.executor);
       const now = deps.now();
@@ -171,7 +171,7 @@ export const readRoutes: FastifyPluginAsync<{ deps: AppDeps }> = async (instance
       if (!version)
         return reply
           .status(409)
-          .send({ statusCode: 409, error: "Conflict", message: "Host has not reported a daemon version yet" });
+          .send({ statusCode: 409, error: "Conflict", message: "This machine has not reported a daemon version yet" });
       const now = deps.now();
       db.update(hosts)
         .set({ updateRequestedFrom: version, updateRequestedAt: now })

@@ -136,7 +136,7 @@ describe("findings", () => {
     ];
     expect(keys(g)).toEqual([
       "privileged:610:priv",
-      "identity:611:vlan:pve:untagged:02:ab:cd:00:06:11",
+      "identity:611:vlan:untagged:02:ab:cd:00:06:11",
       "autostart:612:off",
     ]);
   });

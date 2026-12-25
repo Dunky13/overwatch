@@ -243,7 +243,6 @@ export const hostSummaries = SPECS.map(summaryOf);
 export const hostIds = SPECS.map((s) => s.id);
 
 const systemOf = (s: Spec): z.input<typeof HostDetail>["system"] => {
-  if (s.online === false) return { ok: false, error: "host has not reported for 3 hours" };
   const r = rng(hash(s.id));
   return {
     ok: true,
@@ -341,6 +340,8 @@ function proj(
 
 const ATLAS_ROOT = "/Users/demo/code";
 const BOREALIS_ROOT = "/home/demo/src";
+export const projectAt = (host: "atlas" | "borealis", name: string) =>
+  `/projects?${new URLSearchParams({ host, path: `${host === "atlas" ? ATLAS_ROOT : BOREALIS_ROOT}/${name}` })}`;
 export const projects: ProjectView[] = [
   proj(
     "atlas",

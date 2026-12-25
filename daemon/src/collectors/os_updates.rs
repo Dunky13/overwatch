@@ -6,6 +6,7 @@ use crate::config::{Config, Role};
 use crate::executor::{clean_command, execute, End, LOG_CAP};
 use crate::util::{find_bin, iso_now, run_cmd};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 use std::sync::Mutex;
@@ -17,8 +18,10 @@ const UPDATE_UNIT: &str = "overwatch-os-update";
 const LOG: &str = "/var/lib/overwatchd/os-update.log";
 
 // Static script; prints key=value lines. A list that cannot be refreshed says little about what is waiting, so any
-// failed source counts.
+// failed source counts. The packages come first and are counted: of very long output only the end is kept. A package that is
+// removed but left its settings behind (state "c") is not installed.
 const CHECK: &str = r#"PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
+dpkg -l | awk '/^[a-z][^nc]/{print "p=" $2 "=" $3; n++} END{print "packages=" n+0}'
 err=$(apt-get -qq -o APT::Update::Error-Mode=any update 2>&1) || echo "refresh=$(printf '%s\n' "$err" | grep '^E: ' | head -n 1 | cut -c 1-300)"
 plan=$(apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null) || { echo "error=apt-get cannot plan an upgrade"; exit 0; }
 echo "pending=$(printf '%s\n' "$plan" | grep -c '^Inst ')"
@@ -56,6 +59,9 @@ pub struct OsUpdatesSample {
     removes: Vec<String>,
     /// Why the package lists could not be refreshed: the counts then come from old lists.
     refresh_error: Option<String>,
+    /// Every installed package with its version; `None` when the list is not complete.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packages: Option<BTreeMap<String, String>>,
 }
 
 struct State {
@@ -112,8 +118,14 @@ fn check() -> Result<OsUpdatesSample, String> {
     cmd.args(["--pipe", "-p", "RuntimeMaxSec=15min", "sh", "-c", CHECK]);
     match execute(cmd, None, |_| false) {
         (End::Exited(Some(0)), out) => parse(&out),
-        (_, out) => Err(format!("the check for updates failed: {}", out.trim().chars().take(300).collect::<String>())),
+        (_, out) => Err(failure(&out)),
     }
+}
+
+/// Why the check ended early, without the package list that comes first.
+fn failure(out: &str) -> String {
+    let rest: Vec<_> = out.lines().filter(|l| !l.starts_with("p=") && !l.starts_with("packages=")).collect();
+    format!("the check for updates failed: {}", rest.join("\n").trim().chars().take(300).collect::<String>())
 }
 
 fn parse(out: &str) -> Result<OsUpdatesSample, String> {
@@ -121,10 +133,13 @@ fn parse(out: &str) -> Result<OsUpdatesSample, String> {
     if let Some(e) = get("error") {
         return Err(e.into());
     }
-    let n = |k: &str| get(k).and_then(|v| v.parse().ok()).ok_or_else(|| format!("the check for updates gave no {k} count"));
+    let n = |k: &str| get(k).and_then(|v| v.parse::<u32>().ok()).ok_or_else(|| format!("the check for updates gave no {k} count"));
     let refresh_error = get("refresh").map(|e| if e.is_empty() { "apt-get update failed".into() } else { e.to_string() });
     let removes = get("removes").unwrap_or_default().split_whitespace().map(String::from).collect();
-    Ok(OsUpdatesSample { checked_at: iso_now(), pending: n("pending")?, security: n("security")?, removes, refresh_error })
+    let lines: Vec<_> = out.lines().filter_map(|l| l.strip_prefix("p=")?.split_once('=')).collect();
+    let complete = !lines.is_empty() && n("packages").is_ok_and(|c| c as usize == lines.len());
+    let packages = complete.then(|| lines.into_iter().map(|(p, v)| (p.into(), v.into())).collect());
+    Ok(OsUpdatesSample { checked_at: iso_now(), pending: n("pending")?, security: n("security")?, removes, refresh_error, packages })
 }
 
 fn update_command() -> Command {
@@ -176,6 +191,35 @@ mod tests {
         assert!(parse("refresh=\npending=0\nsecurity=0\n").unwrap().refresh_error.is_some());
         assert!(parse("error=apt-get cannot plan an upgrade\n").is_err());
         assert!(parse("").is_err(), "no answer is not zero updates");
+    }
+
+    #[test]
+    fn a_package_list_that_is_cut_short_is_no_list() {
+        let packages = |out: &str| parse(&format!("{out}pending=0\nsecurity=0\n")).unwrap().packages;
+        let all = packages("p=adduser=3.152\np=libc6:arm64=2.41-12+deb13u1\npackages=2\n").unwrap();
+        assert_eq!(all["libc6:arm64"], "2.41-12+deb13u1");
+        assert_eq!(packages("c6:arm64=2.41-12\np=adduser=3.152\npackages=2\n"), None);
+        assert_eq!(packages("packages=0\n"), None);
+    }
+
+    #[test]
+    fn a_failed_check_says_why_and_not_which_packages() {
+        let out = "p=adduser=3.152\np=apt=3.0.3\npackages=2\nFinished with result: timeout\n";
+        assert_eq!(failure(out), "the check for updates failed: Finished with result: timeout");
+    }
+
+    #[test]
+    fn lists_installed_packages_and_not_removed_ones() {
+        let line = CHECK.lines().find(|l| l.starts_with("dpkg -l")).unwrap().replacen("dpkg -l", "cat", 1);
+        let file = std::env::temp_dir().join(format!("overwatchd-dpkg-{}", std::process::id()));
+        std::fs::write(
+            &file,
+            "||/ Name Version\n+++-====\nii  apt 3.0.3 arm64 x\nhi  linux 6.18 arm64 x\niU  half 2 all x\nrc  gone 1 all x\n",
+        )
+        .unwrap();
+        let out = Command::new("sh").args(["-c", &line]).stdin(std::fs::File::open(&file).unwrap()).output().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "p=apt=3.0.3\np=linux=6.18\np=half=2\npackages=3\n");
     }
 
     #[test]

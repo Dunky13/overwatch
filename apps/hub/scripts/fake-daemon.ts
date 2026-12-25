@@ -582,6 +582,7 @@ const vega: Fake = {
       security: 12,
       removes: ["libcamera0.7"],
       refreshError: null,
+      packages: { adduser: "3.152", "libssl3t64:arm64": "3.5.1-1", openssl: "3.5.1-1", "nvme-cli": "2.13-2" },
     },
   }),
 };
@@ -606,6 +607,7 @@ const lyra: Fake = {
       security: 0,
       removes: [],
       refreshError: "E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease",
+      packages: { adduser: "3.152", "libssl3t64:arm64": "3.5.4-1~deb13u1", openssl: "3.5.4-1~deb13u1" },
     },
   }),
 };

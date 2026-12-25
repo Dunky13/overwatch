@@ -1,4 +1,6 @@
+import { align } from "./align.ts";
 import { backupJob } from "./backupJob.ts";
+import { backupNow } from "./backupNow.ts";
 import { launchCommunityScript } from "./communityScripts.ts";
 import { clusterUpgrade } from "./cluster.ts";
 import { guestUpdate } from "./guestUpdate.ts";
@@ -20,6 +22,8 @@ export const ACTIONS: Action[] = [
   clusterUpgrade,
   proxmoxPower,
   backupJob,
+  backupNow,
+  align,
   skillSetState,
   queueReorder,
   wakeDevice,

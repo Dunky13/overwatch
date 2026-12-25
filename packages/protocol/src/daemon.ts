@@ -419,8 +419,11 @@ export const OsUpdates = z.object({
   security: z.number().int().nonnegative(),
   removes: z.array(z.string()),
   refreshError: z.string().nullable(),
+  // Every installed package with its version. Left out by daemons before 0.1.8.
+  packages: z.record(z.string(), z.string()).optional(),
 });
 export const OsUpdatesSample = section(OsUpdates.shape);
+export const OsUpdatesCheck = section(OsUpdates.omit({ packages: true }).shape);
 
 // Fingerprints of the agent config files (rules, commands, agent prompts). Never content: paths start with `~/`
 // when under the home folder.

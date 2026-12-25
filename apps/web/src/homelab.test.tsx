@@ -4,11 +4,12 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { z } from "zod";
-import type { Finding, GuestUpdateView, HomelabView, LaneView } from "@overwatch/protocol";
+import type { AlignmentView, Finding, GuestUpdateView, HomelabView, LaneView } from "@overwatch/protocol";
 import { HomelabPage } from "./pages/Homelab.tsx";
 import { GuestDetail } from "./pages/HomelabGuest.tsx";
 import { backupState } from "./pages/Backups.tsx";
 import { ContainerForm } from "./pages/NewContainer.tsx";
+import { AlignmentTab } from "./pages/HomelabAlignment.tsx";
 import { SecurityTab } from "./pages/HomelabSecurity.tsx";
 import { UpdatesTab } from "./pages/HomelabUpdates.tsx";
 import { WakeSection } from "./pages/WakeDevices.tsx";
@@ -29,6 +30,7 @@ const plan = {
   status: "planned",
   execution: null,
 };
+const noAlignment: AlignmentView = { guests: [], leftovers: [], notChecked: [], unapplied: [], following: true };
 const Where = () => <output>{useLocation().search}</output>;
 
 // Answers every request; `sent` keeps the bodies per path.
@@ -174,6 +176,60 @@ describe("updates", () => {
       body: { input: { vmids: [603, 604], scope: "os" } },
     });
   });
+
+  it("lists every run in progress, and what went wrong until those containers were updated after all", async () => {
+    const run = (n: number, vmid: number, status: "executing" | "succeeded" | "failed", minAgo = 0) => {
+      const at = new Date(Date.now() - minAgo * 60_000).toISOString();
+      return {
+        ...plan,
+        id: PLAN.replace(/.$/, String(n)),
+        actionId: "guest.update",
+        title: `Run ${n}`,
+        status,
+        steps: [
+          {
+            id: `update-${vmid}`,
+            description: "",
+            request: { kind: "executor", hostId: "h", spec: { kind: "guest.update", vmid, scope: "os" } },
+          },
+        ],
+        execution: {
+          planId: PLAN,
+          dryRun: false,
+          status: status === "executing" ? "running" : status,
+          steps:
+            status === "executing"
+              ? []
+              : [
+                  {
+                    stepId: `update-${vmid}`,
+                    status: status === "failed" ? "failed" : "ok",
+                    startedAt: at,
+                    finishedAt: at,
+                  },
+                ],
+          startedAt: at,
+          finishedAt: status === "executing" ? null : at,
+        },
+      };
+    };
+    // Newest plan first: 603 failed and was done later; 604 was planned earlier than its success but failed after it.
+    const plans = [
+      run(1, 601, "executing"),
+      run(2, 602, "executing"),
+      run(3, 603, "succeeded", 5),
+      run(6, 604, "succeeded", 5),
+      run(4, 604, "failed", 1),
+      run(5, 603, "failed", 9),
+    ];
+    show(<UpdatesTab updates={{ guests: [update(601)], unchecked: [] }} />, () => ({ plans }));
+    await screen.findByText(/Run 1/);
+    expect(screen.getAllByRole("note").map((n) => n.textContent)).toEqual([
+      "An update is running. Run 1See progress",
+      "An update is running. Run 2See progress",
+      expect.stringMatching(/^An update went wrong\. Run 4, .*See why$/),
+    ]);
+  });
 });
 
 const finding = (over: Partial<Finding>): Finding => ({
@@ -237,6 +293,7 @@ describe("security notices", () => {
             securityUnchecked: [],
             devices: [],
             suggestions: [],
+            alignment: noAlignment,
           };
         if (path.endsWith("/proxmox"))
           return detail("proxmox", "error", { nodes: [], guests: [], storage: [], tasks: [], nextId: null });
@@ -284,6 +341,7 @@ describe("security notices", () => {
         securityUnchecked: [],
         devices: [],
         suggestions: [],
+        alignment: noAlignment,
       }),
     );
     expect(screen.getByText("Marked as intended (1)")).toBeInTheDocument();
@@ -329,6 +387,7 @@ describe("Wake-on-LAN", () => {
             findings: [],
             devices: [device],
             suggestions: [],
+            alignment: noAlignment,
             securityUnchecked: [],
           }
         : path.endsWith("/execute")
@@ -415,14 +474,16 @@ describe("container page", () => {
       findings: [],
       devices: [],
       suggestions: [],
+      alignment: noAlignment,
       securityUnchecked: [],
     };
     show(<GuestDetail g={guest} p={p} opn={opn([site])} lab={lab} />);
     const text = checks().map((c) => c.textContent);
-    expect(text[0]).toContain("Running");
-    expect(text[1]).toContain("3 packages, 1 security waiting");
-    expect(text[2]).toContain("Never backed up, as far as Proxmox remembers, in no scheduled job.");
-    expect(text[3]).toContain("notes.example.net: open to everyone, no access list");
+    // What needs attention stands above what is fine.
+    expect(text.at(-1)).toContain("Running");
+    expect(text[0]).toContain("3 packages, 1 security waiting");
+    expect(text[1]).toContain("Never backed up, as far as Proxmox remembers, in no scheduled job.");
+    expect(text[2]).toContain("notes.example.net: open to everyone, no access list");
     expect(screen.getByRole("button", { name: "Update system packages" })).toBeEnabled();
   });
 
@@ -434,6 +495,7 @@ describe("container page", () => {
     findings: [],
     devices: [],
     suggestions: [],
+    alignment: noAlignment,
     securityUnchecked: [],
     ...over,
   });
@@ -454,7 +516,8 @@ describe("container page", () => {
   it("does not hide a failed attempt or a job that is off behind an older good backup", () => {
     const failed = withBackup({ lastOkAt: day(3), lastAttempt: { at: day(1), ok: false }, job: "disabled" });
     show(<GuestDetail g={guest} p={failed} opn={opn([])} lab={lab()} />);
-    expect(checks()[2]).toHaveTextContent(/Backup: Problem.*The attempt 1d ago failed/);
+    expect(checks()[0]).toHaveTextContent(/Backup: Needs attention.*The attempt 1d ago failed/);
+    expect(within(checks()[0] ?? document.body).getByRole("button", { name: "Back up now" })).toBeEnabled();
     // What the job list says stays certain when part of the history could not be read.
     expect(backupState({ ...backup, lastOkAt: day(1), job: "disabled", known: false })).toEqual({
       tone: "warn",
@@ -473,7 +536,7 @@ describe("container page", () => {
         lab={old}
       />,
     );
-    expect(spoken()).toEqual([": Needs attention", ": Not known", ": Problem", ": Not known"]);
+    expect(spoken()).toEqual([": Needs attention", ": Needs attention", ": Not known", ": Not known"]);
     expect(screen.getByRole("note")).toHaveTextContent("OPNsense cannot be reached");
     expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
   });
@@ -521,5 +584,86 @@ describe("container page", () => {
       ": Not known",
       ": Not known",
     ]);
+  });
+});
+
+describe("Alignment", () => {
+  const problem = (
+    title: string,
+    fix: AlignmentView["guests"][number]["problems"][number]["fix"],
+    effect = "none",
+  ) => ({
+    title,
+    detail: "why",
+    fix,
+    effect: effect === "delete" ? ("delete" as const) : effect === "restart" ? ("restart" as const) : ("none" as const),
+  });
+  const view: AlignmentView = {
+    ...noAlignment,
+    guests: [
+      {
+        vmid: 640,
+        name: "documents",
+        node: "pve",
+        status: "stopped",
+        mac: "02:ab:cd:00:06:40",
+        ip: "10.100.6.40",
+        routes: [
+          {
+            uuid: "h1",
+            subdomain: "s1",
+            fqdn: "docs.example.net",
+            hosts: ["10.100.6.40"],
+            port: "8000",
+            on: false,
+            siteOn: true,
+            live: false,
+            held: true,
+            own: false,
+          },
+        ],
+        problems: [
+          problem("Reserved as old-name", { kind: "rename-reservation", uuid: "r1" }),
+          problem("Network differs from its ID", { kind: "set-network", vmid: 640 }, "restart"),
+        ],
+      },
+    ],
+    leftovers: [
+      {
+        what: "route",
+        name: "old.example.net",
+        problem: problem("Points at nothing", { kind: "delete-route", uuid: "h2" }, "delete"),
+      },
+    ],
+  };
+
+  it("selects only what neither deletes nor restarts, and sends what is ticked", async () => {
+    const sent = show(<AlignmentTab view={view} />);
+    expect(screen.getByRole("checkbox", { name: /Reserved as old-name/ })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: /Network differs/ })).not.toBeChecked();
+    const remove = screen.getByRole("checkbox", { name: /Points at nothing/ });
+    expect(remove).not.toBeChecked();
+    expect(screen.getByText("off until it runs")).toBeInTheDocument();
+    await userEvent.click(remove);
+    await userEvent.click(screen.getByRole("button", { name: "Align 2 selected" }));
+    expect(sent).toEqual([
+      {
+        path: "/api/actions/homelab.align/plan",
+        body: {
+          input: {
+            fixes: [
+              { kind: "rename-reservation", uuid: "r1" },
+              { kind: "delete-route", uuid: "h2" },
+            ],
+          },
+        },
+      },
+    ]);
+  });
+
+  it("does not read as in order while something could not be checked", () => {
+    show(<AlignmentTab view={{ ...noAlignment, notChecked: ["Caddy routes"] }} />);
+    expect(screen.getByRole("note")).toHaveTextContent("Not checked: Caddy routes.");
+    expect(screen.queryByText(/Every container matches/)).toBeNull();
   });
 });

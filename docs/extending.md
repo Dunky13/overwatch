@@ -145,7 +145,7 @@ export const myAction = defineAction({
   `confirm` (and `reclaimConfirmation` when the plan has a `reclaim`). The owner types it, except for `device.wake` and a
   `proxmox.power` start or reboot, where the web sends it after one tap (ADR 0001, decision 9). With dry-run on, every step returns
   `would-send` and nothing is sent or enqueued. Live, steps run in order, the first failure stops the run
-  and the remaining steps are `skipped`. A plan executes live at most once and expires after 30 minutes.
+  and the remaining steps are `skipped`; only `guest.update` steps run side by side and do not stop each other. A plan executes live at most once and expires after 30 minutes.
 - Each plan and execution writes an `audit_log` row. Add tests that cover the plan shape, the zero-call
   dry-run and the failure path (see `apps/hub/test/actions.test.ts`).
 - A new write target needs a client in the integration (`http: (client) => client`) and an entry in

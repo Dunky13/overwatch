@@ -67,7 +67,7 @@ describe("pairing", () => {
       suggestedRoles: ["pi"],
     });
     const ov = (await app.inject({ method: "GET", url: "/api/overview" })).json();
-    expect(ov.attention[0]).toMatchObject({ kind: "pairing-pending", severity: "critical" });
+    expect(ov.attention[0]).toMatchObject({ kind: "pairing-pending", severity: "warn" });
 
     const ok = await app.inject({
       method: "POST",

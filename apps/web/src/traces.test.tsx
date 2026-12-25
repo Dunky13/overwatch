@@ -62,7 +62,7 @@ describe("traces page", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     renderPage();
-    const pipeline = await screen.findByRole("table", { name: "Trace capture per host" });
+    const pipeline = await screen.findByRole("table", { name: "Trace capture per machine" });
     expect(within(pipeline).getByText("capturing")).toBeInTheDocument();
     expect(within(pipeline).getByText("6,412")).toBeInTheDocument();
     expect(within(pipeline).getByText("1,412")).toBeInTheDocument();

@@ -66,8 +66,11 @@ function Shell() {
     main.current?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }, [pathname, page, plan, project]);
-  useEffect(() => {
+  // Before the page's own header names the thing it shows, in an effect that runs later.
+  useLayoutEffect(() => {
     document.title = label && page !== "/" ? `${label} · Overwatch` : "Overwatch";
+  }, [pathname, page, label]);
+  useEffect(() => {
     // On phones the strip scrolls sideways: keep the current section in view.
     const current = strip.current?.querySelector<HTMLElement>("[aria-current]");
     if (strip.current && current)
@@ -75,6 +78,9 @@ function Shell() {
   }, [page, label]);
   const counts: Record<string, number | undefined> = {
     "/homelab#updates": lab.data?.updates.guests.filter(needsLook).length,
+    "/homelab#alignment": lab.data
+      ? lab.data.alignment.leftovers.length + lab.data.alignment.guests.flatMap((g) => g.problems).length
+      : undefined,
     "/homelab#security": lab.data?.findings.filter((f) => !f.acknowledged).length,
   };
   const areas = AREAS.map((a) => (
@@ -131,7 +137,7 @@ function Shell() {
       <main id="main" ref={main} tabIndex={-1}>
         {import.meta.env.VITE_DEMO === "1" ? (
           <p className="banner banner-info small" role="note">
-            Demo with mock data. Changes are disabled.
+            Demo with made-up data. Try the buttons: they show what would happen, and nothing is changed.
           </p>
         ) : null}
         <Outlet />

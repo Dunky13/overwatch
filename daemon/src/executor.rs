@@ -6,11 +6,12 @@ use crate::hub::{Ack, Hub};
 use crate::util::{iso_now, run_cmd};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_secs(10);
@@ -52,10 +53,35 @@ pub struct Allowed {
     pub os_update: bool,
 }
 
-static BUSY: AtomicBool = AtomicBool::new(false);
-/// A job is running: the daemon must not replace itself now, nobody would hear how the job ended.
-pub fn busy() -> bool {
-    BUSY.load(Ordering::Relaxed)
+static JOBS: AtomicUsize = AtomicUsize::new(0);
+static TAKING: Mutex<()> = Mutex::new(());
+/// None while a job runs: the daemon must not replace itself then, nobody would hear how the job ended. No job is taken
+/// while the caller holds the guard.
+pub fn idle() -> Option<MutexGuard<'static, ()>> {
+    let guard = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+    (JOBS.load(Ordering::Relaxed) == 0).then_some(guard)
+}
+
+/// Containers that are being updated now.
+static UPDATING: Mutex<BTreeSet<u32>> = Mutex::new(BTreeSet::new());
+
+const GUESTS_AT_ONCE: usize = 4;
+
+/// Runs `f` when no other update of this container runs and there is room. The hub already sends them that way, but the ones
+/// it gave up on (a hub restart) run on here.
+fn one_per_guest<T>(vmid: u32, f: impl FnOnce() -> T) -> T {
+    let updating = || UPDATING.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let mut now = updating();
+        if now.len() < GUESTS_AT_ONCE && now.insert(vmid) {
+            break;
+        }
+        drop(now);
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    let r = f();
+    updating().remove(&vmid);
+    r
 }
 
 #[derive(Debug, PartialEq)]
@@ -189,23 +215,40 @@ pub fn should_stop(cancelled: bool, deadline: Option<i64>, now: i64) -> Option<S
 }
 
 pub fn run_loop(hub: Hub, allowed: Allowed) {
-    loop {
+    let work = |body: &str| {
+        handle(&hub, &allowed, body);
+        JOBS.fetch_sub(1, Ordering::Relaxed);
+    };
+    // The hub decides how many jobs run at the same time.
+    std::thread::scope(|s| loop {
         // Asking for work tells the hub that this machine's update is over.
         if allowed.os_update && os_updates::updating() {
             std::thread::sleep(POLL_UPDATES);
             continue;
         }
-        match hub.next_job() {
+        let next = {
+            let _taking = TAKING.lock().unwrap_or_else(|e| e.into_inner());
+            let next = hub.next_job();
+            if matches!(next, Ok(Some(_))) {
+                JOBS.fetch_add(1, Ordering::Relaxed);
+            }
+            next
+        };
+        match next {
             Ok(Some(body)) => {
-                BUSY.store(true, Ordering::Relaxed);
-                handle(&hub, &allowed, &body);
-                BUSY.store(false, Ordering::Relaxed);
+                let b = body.clone();
+                // An update of this machine itself is not run beside the loop: asking for work would say it is over.
+                let alone = matches!(parse_job(&body), Ok(Job { task: Ok(Task::HostUpdate), .. }));
+                let thread = std::thread::Builder::new().name("job".into()).stack_size(512 * 1024);
+                if alone || thread.spawn_scoped(s, move || work(&b)).is_err() {
+                    work(&body);
+                }
             }
             Ok(None) => {}
             Err(e) => eprintln!("overwatchd: executor poll failed: {e}"),
         }
         std::thread::sleep(if allowed.scripts_dir.is_some() { POLL } else { POLL_UPDATES });
-    }
+    })
 }
 
 /// The folder a job needs (none for a machine's own update), or why this machine refuses the job.
@@ -224,16 +267,23 @@ pub fn result(job: &str, status: &str, exit: Option<i32>, log: &str, finished: b
     json!({"jobId": job, "status": status, "exitCode": exit, "logTail": log, "finishedAt": finished.then(iso_now)})
 }
 
+/// How a job ended. Retried: the work is done, and without its result the plan waits for hours and then reads as failed.
+pub fn post_final(hub: &Hub, id: &str, body: &Value) {
+    for attempt in 0..5u32 {
+        match hub.post_result(id, body) {
+            Ok(_) => return,
+            Err(e) => eprintln!("overwatchd: posting the result of job {id} failed ({e}); attempt {}", attempt + 1),
+        }
+        std::thread::sleep(Duration::from_secs(2 << attempt));
+    }
+}
+
 fn handle(hub: &Hub, allowed: &Allowed, body: &str) {
     let Job { id, deadline, task } = match parse_job(body) {
         Ok(x) => x,
         Err(e) => return eprintln!("overwatchd: rejecting job: {e}"),
     };
-    let post = |r: Value| {
-        if let Err(e) = hub.post_result(&id, &r) {
-            eprintln!("overwatchd: posting result for {id} failed: {e}");
-        }
-    };
+    let post = |r: Value| post_final(hub, &id, &r);
     let task = check_deadline(deadline.as_deref(), now_unix()).and(task).and_then(|t| permit(&t, allowed).map(|dir| (t, dir)));
     let (task, scripts_dir) = match task {
         Ok(t) => t,
@@ -261,12 +311,20 @@ fn handle(hub: &Hub, allowed: &Allowed, body: &str) {
         // Half an upgrade is worse than an unwanted one: neither a cancel nor the hub's deadline stops it. Only a step
         // that hangs for JOB_TIMEOUT is killed.
         Task::Update { vmid, scope } => {
-            let r = guest_update::run(*vmid, *scope, scripts_dir, now_unix(), |cmd| {
-                execute(cmd, None, |tail| {
-                    progress(tail);
-                    false
+            let r = one_per_guest(*vmid, || {
+                // It may have waited here: is it still wanted?
+                (!progress("")).then(|| {
+                    guest_update::run(*vmid, *scope, scripts_dir, now_unix(), |cmd| {
+                        execute(cmd, None, |tail| {
+                            progress(tail);
+                            false
+                        })
+                    })
                 })
             });
+            let Some(r) = r else {
+                return eprintln!("overwatchd: job {id} was cancelled by the hub before its turn; not running it (CTID {ctid})");
+            };
             crate::collectors::guest_updates::rescan();
             r
         }
@@ -399,6 +457,29 @@ mod tests {
     fn job(app: &str, ctid: u32, host: &str, mac: &str) -> Spec {
         let (bridge, vlan) = (Some("vmbr2".into()), Some(ctid / 100));
         Spec::CommunityScriptInstall { app: app.into(), ctid, hostname: host.into(), mac: mac.into(), bridge, vlan }
+    }
+
+    #[test]
+    fn two_updates_of_one_container_never_overlap_and_others_do() {
+        use std::sync::mpsc::channel;
+        let ((started, starts), (release, released)) = (channel(), channel::<()>());
+        std::thread::scope(|s| {
+            let tx = started.clone();
+            s.spawn(move || {
+                one_per_guest(901, || {
+                    tx.send("first").unwrap();
+                    released.recv().unwrap();
+                    tx.send("first done").unwrap();
+                })
+            });
+            assert_eq!(starts.recv().unwrap(), "first");
+            let tx = started.clone();
+            s.spawn(move || one_per_guest(901, || tx.send("second").unwrap()));
+            one_per_guest(902, || started.send("other").unwrap());
+            assert_eq!(starts.recv().unwrap(), "other");
+            release.send(()).unwrap();
+            assert_eq!([starts.recv().unwrap(), starts.recv().unwrap()], ["first done", "second"]);
+        });
     }
 
     #[test]

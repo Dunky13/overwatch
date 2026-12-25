@@ -11,7 +11,8 @@ const GLYPHS = [
   "M8 3a5 5 0 1 0 0 10A5 5 0 0 0 8 3Zm0 2.6a2.4 2.4 0 1 1 0 4.8 2.4 2.4 0 0 1 0-4.8Z", // ring
 ] as const;
 
-export const SLOTS = 8;
+// Never red, orange, amber or green: those say how something is doing (styles.css, --id1 to --id4).
+export const SLOTS = 4;
 
 export function hash(name: string): number {
   let h = 2166136261;
@@ -31,7 +32,7 @@ export function hash(name: string): number {
 export function identity(name: string): { slot: number; glyph: number; color: string } {
   const h = hash(name.toLowerCase());
   const slot = h % SLOTS;
-  return { slot, glyph: (h >>> 8) % GLYPHS.length, color: `var(--s${slot + 1})` };
+  return { slot, glyph: (h >>> 8) % GLYPHS.length, color: `var(--id${slot + 1})` };
 }
 
 export function HostMark({ name, size = 20 }: { name: string; size?: number }) {

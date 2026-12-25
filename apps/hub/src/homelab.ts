@@ -12,8 +12,9 @@ import type { Snapshots } from "./attention.ts";
 import type { Db } from "./db/client.ts";
 import { hostFindings, uncheckedHosts } from "./hostSecurity.ts";
 import { acknowledgedFindings, appReleases, wakeDevices } from "./db/schema.ts";
-import type { Lane } from "./env.ts";
+import type { Env, Lane } from "./env.ts";
 import { type listHosts, readSection } from "./integrations/daemons/hosts.ts";
+import { buildAlignment } from "./alignment.ts";
 import { allocate, identityOf, laneSubnet, MAX_N, MIN_N, PLAN_OUI } from "./lanes.ts";
 
 type Hosts = Pick<ReturnType<typeof listHosts>[number], "sections" | "summary">[];
@@ -145,7 +146,7 @@ export function computeFindings(
         vmid: null,
         severity: "warn",
         title: `${s.fqdn} points at nothing`,
-        detail: `No container or device uses ${dead.map((u) => u.host).join(", ")}. The next container that gets the address is published under this name${s.gate ? "" : ", open to everyone"}. Remove the site in Caddy.`,
+        detail: `No container or device uses ${dead.map((u) => u.host).join(", ")}. The next container that gets the address is published under this name${s.gate ? "" : ", open to everyone"}. ${dead.length === s.upstreams.length ? "Remove it under Alignment." : "Remove that address in Caddy."}`,
       });
     else if (s.gate === null)
       out.push({
@@ -178,11 +179,10 @@ export function computeFindings(
       const off = [
         c.mac !== id.mac ? `MAC is ${c.mac ?? "unset"}, expected ${id.mac}` : null,
         c.vlan !== id.lane.vlan ? `VLAN is ${c.vlan ?? "untagged"}, expected ${id.lane.vlan}` : null,
-        g.node !== id.lane.node ? `it runs on ${g.node}, but ${id.lane.vlan}NN belongs to ${id.lane.node}` : null,
       ].filter((x) => x !== null);
       if (off.length > 0)
         out.push({
-          key: `identity:${g.vmid}:${g.name}:${g.node}:${c.vlan ?? "untagged"}:${c.mac ?? "unset"}`,
+          key: `identity:${g.vmid}:${g.name}:${c.vlan ?? "untagged"}:${c.mac ?? "unset"}`,
           kind: "identity",
           ...about,
           severity: c.vlan === id.lane.vlan ? "info" : "warn",
@@ -305,7 +305,8 @@ export function homelabHealth(db: Db, snap: Snapshots, hosts: Hosts, lanes: read
   };
 }
 
-export function buildHomelab(db: Db, snap: Snapshots, hosts: Hosts, lanes: readonly Lane[]): HomelabView {
+export function buildHomelab(db: Db, snap: Snapshots, hosts: Hosts, env: Env): HomelabView {
+  const { lanes } = env.site;
   const devices = db.select().from(wakeDevices).orderBy(wakeDevices.name).all();
   return {
     ...homelabHealth(db, snap, hosts, lanes),
@@ -318,5 +319,6 @@ export function buildHomelab(db: Db, snap: Snapshots, hosts: Hosts, lanes: reado
       relay: relayFor(d.ip, hosts)?.name ?? null,
     })),
     suggestions: wakeSuggestions(snap, hosts, lanes, new Set(devices.map((d) => d.mac))),
+    alignment: buildAlignment(db, snap, env),
   };
 }

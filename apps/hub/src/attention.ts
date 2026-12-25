@@ -85,6 +85,15 @@ const freeSpace = (g: { disk: number; maxdisk: number }) => {
   return free < 1e9 ? `${Math.round(free / 1e6)} MB` : `${(free / 1e9).toFixed(1)} GB`;
 };
 const andMore = (total: number, shown: number) => (total > shown ? ` and ${total - shown} more` : "");
+/** A page opened at one of its rows: the web marks that row and scrolls to it. */
+const at = (page: string, row: string, id: string) => `${page}?${new URLSearchParams({ [row]: id })}`;
+const size = (b: number) => (b >= 1e12 ? `${Number((b / 1e12).toFixed(1))} TB` : `${Math.round(b / 1e9)} GB`);
+/** "3 hours", for a sentence. */
+const span = (now: Date, iso: string) => {
+  const min = Math.max(0, (now.getTime() - Date.parse(iso)) / MIN_MS);
+  if (min < 90) return plural(Math.round(min), "minute");
+  return min < 2 * 1440 ? plural(Math.round(min / 60), "hour") : plural(Math.round(min / 1440), "day");
+};
 const agoDays = (now: Date, iso: string) => (now.getTime() - Date.parse(iso)) / DAY_MS;
 
 export function computeAttention(input: AttentionInput): AttentionItem[] {
@@ -126,7 +135,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         severity: "warn",
         kind: "host-silent",
         title: `${s.name} stopped reporting`,
-        detail: s.lastSeenAt ? `Last report ${s.lastSeenAt}` : "Never reported",
+        detail: s.lastSeenAt ? `No report for ${span(now, s.lastSeenAt)}` : "Never reported",
         source: hostSrc,
       });
     }
@@ -152,8 +161,8 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
             severity: pct > 95 ? "critical" : "warn",
             kind: "disk-full",
             title: `${s.name}: ${d.mount} is ${pct.toFixed(0)}% full`,
-            detail: `${(d.usedBytes / 1e9).toFixed(1)} of ${(d.totalBytes / 1e9).toFixed(1)} GB used`,
-            source: { ...hostSrc, href: "/storage" },
+            detail: `${size(d.totalBytes - d.usedBytes)} free of ${size(d.totalBytes)}`,
+            source: { ...hostSrc, href: at("/storage", "disk", volumeKey.host(s.id, d.mount)) },
           });
         }
       }
@@ -327,7 +336,11 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
       kind: "disk-full",
       title: `${d.storage} on ${d.node} is ${pct.toFixed(0)}% full`,
       detail: `${((d.total - d.used) / 1e9).toFixed(0)} GB free for containers and VMs`,
-      source: { type: "integration", id: "proxmox", href: "/storage" },
+      source: {
+        type: "integration",
+        id: "proxmox",
+        href: at("/storage", "disk", volumeKey.pve(d.node, d.storage)),
+      },
     });
   }
   // A container that cannot write breaks in odd ways, and its updates fail. Proxmox does not know this for VMs (0 used).
@@ -403,8 +416,13 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
           days < 0
             ? `Tailscale key for ${d.hostname} has expired`
             : `Tailscale key for ${d.hostname} expires in ${Math.ceil(days)} d`,
-        detail: d.keyExpiry,
-        source: { type: "integration", id: "tailscale", href: "/homelab#tailscale" },
+        detail: `${days < 0 ? "Ended" : "Until"} ${d.keyExpiry.slice(0, 10)}`,
+        hosts: input.hosts
+          .filter(({ summary: s }) =>
+            [s.name, s.info?.hostname ?? ""].some((n) => n !== "" && shortName(n) === shortName(d.hostname)),
+          )
+          .map((h) => h.summary.id),
+        source: { type: "integration", id: "tailscale", href: `${at("/homelab", "device", d.id)}#tailscale` },
       });
     }
   }
@@ -438,8 +456,18 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
   // A stale snapshot (forge unreachable) would keep alerting about runs that may long be done.
   const forgesOk = input.statuses.some((st) => st.id === "forges" && st.status === "ok");
   for (const f of snaps.forges?.forges ?? []) {
+    // With all of them down the integration itself is the item.
+    if (forgesOk && f.error)
+      add({
+        id: `forge-unread:${f.name}`,
+        severity: "warn",
+        kind: "integration-error",
+        title: `${f.name} could not be read, so its CI is not checked`,
+        detail: f.error,
+        source: { type: "integration", id: "forges", href: at("/settings", "connection", "forges") },
+      });
     for (const r of f.repos) {
-      const src = { type: "repo" as const, id: r.fullName, href: "/dev" };
+      const src = { type: "repo" as const, id: r.fullName, href: at("/dev", "repo", `${f.name}:${r.fullName}`) };
       if (r.defaultBranchCi === "failure") {
         add({
           id: `ci:${f.name}:${r.fullName}`,
@@ -482,7 +510,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         kind: "k3s-node-not-ready",
         title: `k3s node ${n.name} is not ready`,
         detail: n.kubeletVersion,
-        source: { type: "integration", id: "k3s", href: "/cluster" },
+        source: { type: "integration", id: "k3s", href: at("/cluster", "node", n.name) },
       });
   }
   for (const p of k?.notReadyPods ?? []) {
@@ -493,17 +521,18 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
       kind: "k3s-pod-not-ready",
       title: `Pod ${p.namespace}/${p.name} is ${p.reason ?? p.phase}`,
       detail: `${p.restarts} restart(s) on ${p.node ?? "unscheduled"}`,
-      source: { type: "integration", id: "k3s", href: "/cluster" },
+      source: { type: "integration", id: "k3s", href: at("/cluster", "pod", `${p.namespace}/${p.name}`) },
     });
   }
 
   for (const p of input.pairings ?? []) {
     add({
       id: `pairing:${p.id}`,
-      severity: "critical",
+      // Waiting for the owner, but nothing is broken. alerts.ts pushes it all the same.
+      severity: "warn",
       kind: "pairing-pending",
-      title: `New host waiting to pair: ${p.hostname}`,
-      detail: `Compare code ${p.code} with the one shown on the host, then approve or reject`,
+      title: `New machine waiting to pair: ${p.hostname}`,
+      detail: `Compare code ${p.code} with the one shown on the machine, then approve or reject`,
       source: { type: "host", id: p.id, href: "/hosts?pairing=" + p.id },
     });
   }
@@ -519,7 +548,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         kind: "integration-error",
         title: `${st.name} poll failing`,
         detail: st.lastError ?? "unknown error",
-        source: { type: "integration", id: st.id, href: "/settings" },
+        source: { type: "integration", id: st.id, href: at("/settings", "connection", st.id) },
       });
     }
   }
@@ -554,6 +583,13 @@ function backupItems(pve: Pve, now: Date): AttentionItem[] {
   );
   const since = lastOk ? `last successful backup ${lastOk.slice(0, 10)}` : "no successful backup in the task history";
   const names = new Map(pve.guests.map((g) => [g.vmid, g.name]));
+  // One container has a page of its own; several are a list.
+  const about = (guests: { vmid: number }[]) => {
+    const [one, ...more] = guests;
+    return one && more.length === 0
+      ? { type: "guest" as const, id: String(one.vmid), href: `/homelab/guests/${one.vmid}` }
+      : source;
+  };
   // Unknown guests still count: a labelled possible false alarm beats silence while part of the history is unread.
   const stale = backupsWorstFirst(b.guests.filter((g) => !g.lastOkAt || agoDays(now, g.lastOkAt) > BACKUP_STALE_DAYS));
   const partial = b.guests.some((g) => !g.known) ? " (history incomplete)" : "";
@@ -575,7 +611,7 @@ function backupItems(pve: Pve, now: Date): AttentionItem[] {
       kind: "backups",
       title: `${stale.length} ${stale.length === 1 ? "container or VM has" : "containers and VMs have"} no backup from the last ${BACKUP_STALE_DAYS} days`,
       detail: `${shown.join(", ")}${more}${partial}`,
-      source,
+      source: about(stale),
     });
   }
   // A guest's own recent failed attempt, even when a later backup on its node (of another guest) succeeded. Older
@@ -592,7 +628,7 @@ function backupItems(pve: Pve, now: Date): AttentionItem[] {
       kind: "backups",
       title: `The last backup of ${failed.length} ${failed.length === 1 ? "container or VM" : "containers and VMs"} failed`,
       detail: `${shown.join(", ")}${more}${partial}`,
-      source,
+      source: about(failed),
     });
   }
   for (const r of b.lastRuns.filter((x) => !x.ok)) {
@@ -700,7 +736,7 @@ function ciQueueItems(f: ForgeData, now: Date): AttentionItem[] {
   ];
   const out: AttentionItem[] = [];
   for (const [repo, runs] of Map.groupBy(f.runs, (r) => r.repo)) {
-    const source = { type: "repo" as const, id: repo, href: "/dev" };
+    const source = { type: "repo" as const, id: repo, href: at("/dev", "repo", `${f.name}:${repo}`) };
     for (const rule of rules) {
       const over = runs
         .filter(rule.runs)
@@ -755,7 +791,7 @@ function piUpdateItems(pis: PiUpdate[]): AttentionItem[] {
     p.check.security > 0 &&
     !p.asleep &&
     !(p.job?.state === "running" || (p.job?.state === "waiting" && !p.blocked))
-      ? [{ name: p.name, security: p.check.security }]
+      ? [{ hostId: p.hostId, name: p.name, security: p.check.security }]
       : [],
   );
   if (open.length > 0)
@@ -768,6 +804,7 @@ function piUpdateItems(pis: PiUpdate[]): AttentionItem[] {
         .toSorted((a, b) => b.security - a.security)
         .map((p) => `${p.name} (${p.security})`)
         .join(", "),
+      hosts: open.map((p) => p.hostId),
       source: { type: "integration", id: "daemons", href: PI_UPDATES_HREF },
     });
   return items;
