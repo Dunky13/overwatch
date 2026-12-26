@@ -467,7 +467,7 @@ export function computeAttention(input: AttentionInput): AttentionItem[] {
         source: { type: "integration", id: "forges", href: at("/settings", "connection", "forges") },
       });
     for (const r of f.repos) {
-      const src = { type: "repo" as const, id: r.fullName, href: at("/dev", "repo", `${f.name}:${r.fullName}`) };
+      const src = { type: "repo" as const, id: r.fullName, href: at("/projects", "repo", `${f.name}:${r.fullName}`) };
       if (r.defaultBranchCi === "failure") {
         add({
           id: `ci:${f.name}:${r.fullName}`,
@@ -736,7 +736,7 @@ function ciQueueItems(f: ForgeData, now: Date): AttentionItem[] {
   ];
   const out: AttentionItem[] = [];
   for (const [repo, runs] of Map.groupBy(f.runs, (r) => r.repo)) {
-    const source = { type: "repo" as const, id: repo, href: at("/dev", "repo", `${f.name}:${repo}`) };
+    const source = { type: "repo" as const, id: repo, href: at("/projects", "repo", `${f.name}:${repo}`) };
     for (const rule of rules) {
       const over = runs
         .filter(rule.runs)

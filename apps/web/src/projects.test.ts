@@ -1,5 +1,5 @@
 import type { ProjectView } from "@overwatch/protocol";
-import { byRepo } from "./pages/Projects.tsx";
+import { byRepo } from "./projects.ts";
 
 const p = (path: string, worktrees: string[] | null, hostId = "h1", mainWorktree?: string): ProjectView => ({
   path,

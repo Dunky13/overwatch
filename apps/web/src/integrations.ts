@@ -7,6 +7,7 @@ export function useProxmoxData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "proxmox" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 export function useOpnsenseData() {
@@ -15,6 +16,7 @@ export function useOpnsenseData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "opnsense" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 export function useForgesData() {
@@ -23,6 +25,7 @@ export function useForgesData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "forges" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 export function useK3sData() {
@@ -31,6 +34,7 @@ export function useK3sData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "k3s" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 export function useTailscaleData() {
@@ -39,6 +43,7 @@ export function useTailscaleData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "tailscale" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 export function usePrinterData() {
@@ -47,6 +52,7 @@ export function usePrinterData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "printer" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
 
@@ -56,8 +62,18 @@ export function usePrinter3dData() {
     status: q.data?.status ?? null,
     data: q.data?.snapshot?.id === "printer3d" ? q.data.snapshot.data : null,
     pending: q.isPending,
+    failed: q.isError,
   };
 }
+
+type Reading = Pick<ReturnType<typeof useProxmoxData>, "status" | "pending" | "failed"> & { data: unknown };
+/** Asked for and not answered: what is on screen is an earlier reading, or nothing. */
+export const unread = (i: Reading) => i.failed || i.status?.status === "error";
+/** Says so, and whether what is on screen is an earlier reading. */
+export const unreadText = (name: string, i: Reading): string | null =>
+  unread(i) ? `${name} could not be read${i.data ? ": this is the last reading" : ""}.` : null;
+/** Read now, or not set up at all: nothing is missing without anyone knowing. */
+export const settled = (i: Reading) => !i.pending && !unread(i) && i.status?.reason !== "not started";
 
 // Why an integration-backed number is missing, so a KPI never claims "not configured" while it is loading or failing.
 export function missingCaption(

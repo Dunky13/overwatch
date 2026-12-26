@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { IgnoreVolumeRequest, type HostDetail, type HostSummary } from "@overwatch/protocol";
-import { StoragePage } from "./pages/Storage.tsx";
+import { Disks } from "./pages/Storage.tsx";
 
 const host: HostSummary = {
   id: "h1",
@@ -81,7 +81,7 @@ describe("storage page", () => {
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
         <MemoryRouter>
-          <StoragePage />
+          <Disks />
         </MemoryRouter>
       </QueryClientProvider>,
     );

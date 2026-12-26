@@ -82,7 +82,7 @@ export function recentActivity(
         host: f.name,
         hostId: null,
         at: p.updatedAt,
-        href: p.htmlUrl ?? "/dev",
+        href: p.htmlUrl ?? "/projects",
       });
     }
     for (const r of f.runs) {

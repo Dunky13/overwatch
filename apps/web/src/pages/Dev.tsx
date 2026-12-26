@@ -1,210 +1,20 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router";
-import { waitsForRunner, type IntegrationStatus } from "@overwatch/protocol";
 import { StackedBars } from "../charts.tsx";
-import { ForgesGate } from "../gate.tsx";
-import { shortPath, duration, minutesShort, plural, relTime } from "../format.ts";
+import { shortPath } from "../format.ts";
 import { HostMark, identity } from "../identity.tsx";
-import { useForgesData } from "../integrations.ts";
-import { HostLink, ProjectLink, useLinkedRow } from "../links.tsx";
+import { HostLink, ProjectLink } from "../links.tsx";
+import { AGENT_FILTERS } from "../nav.ts";
+import { PageFilters } from "../pageFilters.tsx";
 import { RecentWork } from "../recent.tsx";
-import { Kpi, KpiRow } from "../kpi.tsx";
-import { useQueue, useThreads } from "../queries.ts";
-import { safeHref } from "../url.ts";
+import { useThreads } from "../queries.ts";
 import { AgentTimeline } from "./AgentTimeline.tsx";
 import { THREAD_RANGES, bucketCounts, projectName, triad, type ThreadRange, type TriadRow } from "../threadStats.ts";
-import { Async, Badge, ExtLink, Empty, PageHeader, Section, Sparkline, Time, type Tone } from "../ui.tsx";
+import { Async, Empty, PageHeader, Section, Sparkline, Time } from "../ui.tsx";
 
-const CI_TONE: Record<string, Tone> = {
-  success: "ok",
-  failure: "bad",
-  running: "info",
-  queued: "info",
-  cancelled: "muted",
-  unknown: "muted",
-};
-/** In the words of the rest of the app, not those of the forge. */
-const CI_WORD: Record<string, string> = {
-  success: "Passed",
-  failure: "Failed",
-  running: "Running",
-  queued: "Queued",
-  cancelled: "Cancelled",
-  unknown: "No runs",
-};
 const SOURCES = ["t3code", "claude", "codex"] as const;
 export const SOURCE_LABEL = { t3code: "T3 Code", claude: "Claude Code", codex: "Codex" } as const;
 // First three palette slots validate for all-pairs distinction.
 const SOURCE_COLOR = { t3code: "var(--s1)", claude: "var(--s2)", codex: "var(--s3)" } as const;
-
-type Forge = NonNullable<ReturnType<typeof useForgesData>["data"]>["forges"][number];
-
-type Repo = Forge["repos"][number];
-type Linked = ReturnType<typeof useLinkedRow>;
-
-/** The run that made a repository's default branch red: the newest one that failed there. */
-const failedRun = (f: Forge, r: Repo) =>
-  f.runs
-    .filter((x) => x.repo === r.fullName && x.branch === r.defaultBranch && x.status === "failure")
-    .toSorted((a, b) => (b.startedAt ?? "").localeCompare(a.startedAt ?? ""))[0];
-
-/** What is broken stands first, with the way to its log. */
-export function FailingCi({ forges, linked }: { forges: Forge[]; linked: Linked }) {
-  const failing = forges.flatMap((f) =>
-    f.repos.filter((r) => r.defaultBranchCi === "failure").map((r) => ({ f, r, run: failedRun(f, r) })),
-  );
-  return failing.length === 0 ? null : (
-    <Section title="Failing CI" id="failing-ci">
-      <ul className="rows">
-        {failing.map(({ f, r, run }) => (
-          <li key={`${f.name}:${r.fullName}`} className="row pair-row" {...linked(`${f.name}:${r.fullName}`)}>
-            <span className="row-main">
-              <Badge tone="bad">
-                {r.fullName}, {r.defaultBranch}
-              </Badge>
-              <span className="muted small">
-                {run ? (
-                  <>
-                    Failed <Time iso={run.startedAt} /> on {f.name}
-                    {run.durationSec === null ? "" : `, after ${duration(run.durationSec)}`}
-                  </>
-                ) : (
-                  `On ${f.name}. The run itself is not among the recent ones.`
-                )}
-              </span>
-            </span>
-            <a
-              className="btn"
-              href={safeHref(run?.htmlUrl ?? r.htmlUrl) ?? undefined}
-              target="_blank"
-              rel="noreferrer noopener"
-            >
-              {run ? "Open the run" : "Open the repository"}
-            </a>
-          </li>
-        ))}
-      </ul>
-    </Section>
-  );
-}
-
-export function RepoRow({ r, row }: { r: Repo; row?: ReturnType<Linked> }) {
-  return (
-    <li className="row" {...row}>
-      <span className="row-main">
-        <ExtLink href={r.htmlUrl}>
-          <strong>{r.fullName}</strong>
-        </ExtLink>
-        <span className="muted small mono">{r.defaultBranch}</span>
-      </span>
-      {r.detailsRead === false ? (
-        <span className="muted small">CI and pull requests not checked</span>
-      ) : (
-        <>
-          <span className="row-state">
-            <Badge tone={CI_TONE[r.defaultBranchCi] ?? "muted"}>{CI_WORD[r.defaultBranchCi]}</Badge>
-          </span>
-          <span className="row-num mono small">{plural(r.openPrs, "PR")}</span>
-          <span className="row-num mono small">{plural(r.openIssues, "issue")}</span>
-        </>
-      )}
-    </li>
-  );
-}
-
-export function PrRow({ p, repo }: { p: Forge["prs"][number]; repo?: string }) {
-  return (
-    <li className="row">
-      <span className="row-main">
-        <ExtLink href={p.htmlUrl}>{p.title}</ExtLink>
-        <span className="muted small">
-          {repo ? `${repo} ` : "Pull request "}#{p.number} by {p.author}
-        </span>
-      </span>
-      <span className="row-age muted small">
-        <Time iso={p.updatedAt} />
-      </span>
-    </li>
-  );
-}
-
-// On a project's page the branch tells the runs apart, not the repository.
-export function CiRun({ r, onProject = false }: { r: Runs[number]; onProject?: boolean }) {
-  return (
-    <li className="row">
-      <span className="row-main">
-        <ExtLink href={r.htmlUrl}>
-          {onProject ? (
-            <>
-              CI run{r.branch ? ` of ${r.branch}` : ""}
-              <span className="sr-only">, {r.startedAt ? `started ${relTime(r.startedAt)}` : "not started"}</span>
-            </>
-          ) : (
-            r.repo
-          )}
-        </ExtLink>
-        {onProject ? null : <span className="muted small mono">{r.branch ?? ""}</span>}
-      </span>
-      <span className="row-state">
-        <Badge tone={CI_TONE[r.status] ?? "muted"}>{r.status === "unknown" ? "Unknown" : CI_WORD[r.status]}</Badge>
-      </span>
-      <span className="row-age muted small">
-        <Time iso={r.startedAt} />
-      </span>
-      <span className="row-num mono small">{duration(r.durationSec)}</span>
-    </li>
-  );
-}
-
-function Forges({ linked }: { linked: Linked }) {
-  return (
-    <ForgesGate>
-      {({ forges }) =>
-        forges.length === 0 ? (
-          <Empty title="No forges configured" />
-        ) : (
-          <>
-            {forges.map((f) => (
-              <div key={f.name} className="group">
-                <h3 className="group-title">
-                  {f.name} <span className="muted small">{f.kind}</span>
-                </h3>
-                {f.error ? (
-                  <p className="banner banner-bad" role="alert">
-                    {f.error}
-                  </p>
-                ) : null}
-                <ul className="rows">
-                  {f.repos.map((r) => (
-                    <RepoRow key={r.fullName} r={r} row={linked(`${f.name}:${r.fullName}`)} />
-                  ))}
-                </ul>
-                {f.prs.length > 0 ? (
-                  <details className="drill">
-                    <summary>Open pull requests ({f.prs.length})</summary>
-                    <ul className="rows">
-                      {f.prs.map((p) => (
-                        <PrRow key={`${p.repo}#${p.number}`} p={p} repo={p.repo} />
-                      ))}
-                    </ul>
-                  </details>
-                ) : null}
-                <details className="drill">
-                  <summary>Recent CI runs ({f.runs.length})</summary>
-                  <ul className="rows">
-                    {f.runs.slice(0, 20).map((r) => (
-                      <CiRun key={`${r.repo}-${r.id}`} r={r} />
-                    ))}
-                  </ul>
-                </details>
-              </div>
-            ))}
-          </>
-        )
-      }
-    </ForgesGate>
-  );
-}
 
 function TriadList({ title, rows, color }: { title: string; rows: TriadRow[]; color: (name: string) => string }) {
   return (
@@ -370,104 +180,18 @@ function Threads() {
   );
 }
 
-type Runs = Forge["runs"];
-
-// `status` is the forges integration state, undefined while loading; a failing poll means the runs are stale.
-export function QueueKpi({
-  runs,
-  status,
-  now = Date.now(),
-}: {
-  runs: Runs | undefined;
-  status: IntegrationStatus["status"] | undefined;
-  now?: number;
-}) {
-  const queued = (runs ?? []).filter(waitsForRunner);
-  const times = queued.flatMap((r) => {
-    const t = Date.parse(r.queuedAt ?? "");
-    return Number.isNaN(t) ? [] : [t];
-  });
-  const shown = status === "ok" && runs !== undefined;
-  return (
-    <Kpi
-      icon="ci"
-      label="Queued CI"
-      to="#ci"
-      value={shown ? queued.length : "—"}
-      caption={queueCaption(status, shown, queued.length, times, now)}
-    />
-  );
-}
-
-function queueCaption(
-  status: IntegrationStatus["status"] | undefined,
-  shown: boolean,
-  count: number,
-  times: number[],
-  now: number,
-): string | undefined {
-  if (status === "not-configured") return "forges not configured";
-  if (status === "error") return "forges not responding";
-  if (!shown) return undefined; // still loading
-  if (count === 0) return "none queued";
-  if (times.length === 0) return "age unknown";
-  return `oldest ${minutesShort(now - Math.min(...times))}`;
-}
-
+/** What the agents did: one of the two sides of Agents, next to the jobs they queue. */
 export function DevPage() {
-  const linked = useLinkedRow("repo");
-  const forges = useForgesData();
   const threads = useThreads();
-  const queue = useQueue();
-  const repos = forges.data?.forges.flatMap((f) => f.repos) ?? [];
-  const failing = repos.filter((r) => r.defaultBranchCi === "failure").length;
-  const active24 = threads.data?.counts.reduce((a, c) => a + c.active24h, 0);
-  const projects24 = new Set(
-    (threads.data?.threads ?? [])
-      .filter((t) => Date.parse(t.updatedAt) > Date.now() - 86_400_000)
-      .map((t) => projectName(t.project)),
-  ).size;
   return (
     <>
-      <PageHeader title="Activity" />
-      <KpiRow label="Dev summary">
-        <Kpi
-          icon="thread"
-          label="Threads 24 h"
-          to={threads.data ? "#threads" : undefined}
-          value={active24 ?? "—"}
-          caption={threads.data ? `in ${projects24} ${projects24 === 1 ? "project" : "projects"}` : undefined}
-        />
-        <Kpi
-          icon="ci"
-          label="Failing CI"
-          to={failing ? "#failing-ci" : "#ci"}
-          value={forges.data ? failing : "—"}
-          caption={forges.data ? "default branches" : "forges not configured"}
-          tone={failing ? "bad" : undefined}
-        />
-        <Kpi
-          icon="git"
-          label="Open PRs"
-          to="#ci"
-          value={forges.data ? repos.reduce((a, r) => a + r.openPrs, 0) : "—"}
-          caption={forges.data ? `${repos.reduce((a, r) => a + r.openIssues, 0)} issues` : undefined}
-        />
-        <QueueKpi runs={forges.data?.forges.flatMap((f) => f.runs)} status={forges.status?.status} />
-      </KpiRow>
-      <FailingCi forges={forges.data?.forges ?? []} linked={linked} />
+      <PageHeader title="Agents" />
+      <PageFilters label="Jobs or threads" filters={AGENT_FILTERS} current="threads" />
       <Section title="Recent work">
         <RecentWork limit={24} />
       </Section>
       {threads.data && threads.data.timelines.length > 0 ? <AgentTimeline timelines={threads.data.timelines} /> : null}
       <Threads />
-      <Section title="CI, pull requests and issues" id="ci">
-        <Forges linked={linked} />
-      </Section>
-      <p className="muted small">
-        {queue.data ? `${queue.data.jobs.length} agent jobs known. ` : ""}
-        <Link to="/queue">Open the agent queue</Link>
-      </p>
     </>
   );
 }

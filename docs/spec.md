@@ -84,8 +84,8 @@ Behaviour:
   shows no lanes or a disabled Reorder. States follow agent-heavy's own buckets: `running`, `paused` and `held`
   occupy a slot, `done`, `released`, `expired` and `dropped` are finished, and any other state (`queued`,
   `stashed`) waits. A finished lease shows agent-heavy's `phase` as its state, for example "Dropped (owner exited)".
-  Empty strings (a lease's `project`) are dropped. The overview and metric job counts, and the Queue
-  page's Running, Queued and Hosts busy KPIs, cover command jobs only, not leases. The
+  Empty strings (a lease's `project`) are dropped. The overview and metric job counts, and the sentence above
+  the jobs under Agents, cover command jobs only, not leases. The
   daemon keeps every unfinished job and the newest 100 finished ones.
   - **Reorder** (owner decision 2026-12-16): the `queue.reorder` action (`{ host, lane, order }`, `order` = the
     waiting, `canReorder` entries of that lane in the desired order, 2 to 100 unique ids; entries newer than
@@ -403,11 +403,14 @@ all defined in `src/nav.ts`; search (`⌘K`, `/`) jumps to any container, machin
   nodes, pods, spin-up). The filters of Containers are Needs you (`#needs`), Updates (`#updates`), Backup trouble (`#backups`,
   with the backup jobs) and Address trouble (`#alignment`). These and the sections of `/homelab` are in the URL hash, which
   alerts link to.
-- **Machines**: All machines (+ detail), Storage, Wake (Wake-on-LAN), Proxmox nodes, Charts (metrics).
-- **Code**: Activity (CI, PRs, issues, LLM threads), Projects (filterable table, one row per repository with its worktrees
-  collapsed beneath, and one page per project at `/projects?host=<id>&path=<folder>`), Agent queue (one section per agent-heavy lane with running jobs or held leases first, then waiting
-  entries; per-lane Reorder mode with Up, Down and Top controls that opens the `queue.reorder` plan; job history and
-  throughput below), AI usage, Skills, Traces.
+- **Machines**: Machines (one list of machines and Proxmox nodes, what needs you first, a node's containers folded under it, and one
+  page per machine at `/hosts/:id`), Charts (metrics). The filters of Machines are Needs you (`/hosts#needs`), Disks (`/storage`) and
+  Other devices (`/homelab#wake`: Wake-on-LAN, and what could run a daemon). `/homelab#nodes` opens Machines.
+- **Code**: Projects (one list, clones and worktrees joined, with CI, pull requests and loose ends, and one page per project at
+  `/projects?host=<id>&path=<folder>`; the filters are `?filter=needs` and the project flags), Agents (**Jobs** at `/queue`: one section per
+  agent-heavy lane with running jobs or held leases first, then waiting entries, with a per-lane Reorder mode with Up, Down and Top
+  controls that opens the `queue.reorder` plan, then what ended; **Threads** at `/dev`), AI use (cost at `/usage`, every request at
+  `/traces`), Skills. `/dev?repo=` opens the project.
 - **Tools**: Print (upload a file, printer settings and preview, queue, printer status panel), Scan (glass or feeder,
   presets, preview, share, copy), Actions (plan → confirm → result, earlier plans, audit log), Settings (theme, integration
 status, host enrolment). Dark and light themes via CSS custom properties. Live updates via SSE.
@@ -528,7 +531,7 @@ curl -fsSL https://overwatch.example.net/install.sh | sh          # add: -s -- -
 
 The hub cross-references **Tailscale devices**, **Kea leases/reservations** and **Proxmox nodes** against
 enrolled hosts (match on hostname, then IP/MAC) and lists those without a daemon under **Not monitored**,
-each with the install one-liner (and roles pre-filled: `pve` for the Proxmox node, `pi` for a VLAN / Pi
+on Machines, Other devices, each with the install one-liner (and roles pre-filled: `pve` for the Proxmox node, `pi` for a VLAN / Pi
 models). A lease with no other source and no Pi signal is a **network device** (plug, proxy, IoT): listed
 apart, without an install command. **Proxmox guests** are monitored by the Proxmox integration, so they and
 their leases (same name, or the CTID 6NN ↔ 02:ab:cd:00:06:NN MAC) are never listed; Hosts folds them under

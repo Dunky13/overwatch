@@ -16,6 +16,7 @@ import type {
   ProxmoxSnapshot,
   TailscaleSnapshot,
 } from "@overwatch/protocol";
+import { projectHref } from "../links.tsx";
 import { DAY, GIB, HOUR, MIN, ago, ahead, hostSummaries, projects, queueList, projectAt } from "./fixtures.ts";
 
 // ---------- Proxmox ----------
@@ -633,6 +634,63 @@ const attn = (
 });
 const running = proxmox.guests.filter((g) => g.status === "running").length;
 
+// As the hub derives them, from the projects and the forge above.
+const looseEnds = [
+  ...projects.flatMap((p) => {
+    const g = p.git;
+    if (!g) return [];
+    const at = (kind: string, id: string, severity: "warn" | "info", title: string, detail: string) =>
+      attn(`${id}:${p.hostId}:${p.path}`, severity, kind, `${p.name}${title}`, detail, "project", projectHref(p), {
+        host: { id: p.hostId, name: p.hostName },
+        path: p.path,
+      });
+    const changes = g.staged + g.modified + g.untracked;
+    return [
+      ...(changes > 0 && Date.now() - Date.parse(p.lastModified) > 3 * DAY
+        ? [
+            at(
+              "uncommitted",
+              "dirty",
+              "warn",
+              ": uncommitted changes older than 3 days",
+              `${g.staged} staged, ${g.modified} modified, ${g.untracked} untracked on ${p.hostName}`,
+            ),
+          ]
+        : []),
+      ...(g.unpushedBranches.length > 0
+        ? [
+            at(
+              "unpushed",
+              "unpushed",
+              "info",
+              `: ${g.unpushedBranches.length} branch(es) never pushed`,
+              g.unpushedBranches.join(", "),
+            ),
+          ]
+        : []),
+      ...(g.remotes.length === 0
+        ? [at("no-remote", "no-remote", "info", " has no remote", `${p.path} on ${p.hostName}`)]
+        : []),
+    ];
+  }),
+  ...forges.forges.flatMap((f) =>
+    f.repos
+      .filter((r) => r.openPrs > 0)
+      .map((r) =>
+        attn(
+          `prs:${f.name}:${r.fullName}`,
+          "info",
+          "prs-waiting",
+          `${r.openPrs} open PR(s) on ${r.fullName}`,
+          f.name,
+          "repo",
+          `/projects?${new URLSearchParams({ repo: `${f.name}:${r.fullName}` })}`,
+          { subject: r.fullName },
+        ),
+      ),
+  ),
+];
+
 export const overview: z.input<typeof Overview> = {
   generatedAt: ago(5_000),
   attention: [
@@ -650,10 +708,10 @@ export const overview: z.input<typeof Overview> = {
       "ci:forge:acme/ledger-api",
       "critical",
       "ci-failing",
-      "CI is failing on acme/ledger-api",
-      "Run 311 on main failed after 2m 22s.",
+      "CI failing on acme/ledger-api@main",
+      "forge",
       "repo",
-      "/dev?repo=forge%3Aacme%2Fledger-api",
+      "/projects?repo=forge%3Aacme%2Fledger-api",
       { subject: "acme/ledger-api" },
     ),
     attn(
@@ -707,8 +765,8 @@ export const overview: z.input<typeof Overview> = {
       "pi-throttled:ember",
       "warn",
       "pi-throttled",
-      "ember is under-voltage",
-      "The Pi reports throttling: check the power supply.",
+      "ember: Raspberry Pi is throttled",
+      "get_throttled = 0x1 (under-voltage)",
       "host",
       "/hosts/ember",
       { host: { id: "ember", name: "ember" } },
@@ -732,22 +790,13 @@ export const overview: z.input<typeof Overview> = {
       "/hosts/borealis",
       { host: { id: "borealis", name: "borealis" } },
     ),
-    attn(
-      "dirty:atlas:/Users/demo/code/acme-web",
-      "warn",
-      "uncommitted",
-      "acme-web has uncommitted changes",
-      "3 modified, 1 untracked on atlas.",
-      "project",
-      projectAt("atlas", "acme-web"),
-      { host: { id: "atlas", name: "atlas" }, path: "/Users/demo/code/acme-web" },
-    ),
+    ...looseEnds,
     attn(
       "daemon-outdated:borealis",
       "info",
       "daemon-outdated",
-      "borealis runs an older daemon",
-      "0.1.9 installed, 0.2.0 available.",
+      "borealis: daemon 0.1.9 is outdated",
+      "Latest release 0.2.0",
       "host",
       "/hosts/borealis",
       { host: { id: "borealis", name: "borealis" } },

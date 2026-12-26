@@ -7,6 +7,8 @@ import { HostMark, identity } from "../identity.tsx";
 import { HostLink, ProjectLink } from "../links.tsx";
 import { Kpi, KpiRow } from "../kpi.tsx";
 import { useUsage } from "../queries.ts";
+import { AI_FILTERS } from "../nav.ts";
+import { PageFilters } from "../pageFilters.tsx";
 import { Async, Empty, PageHeader, Sparkline } from "../ui.tsx";
 
 type Usage = z.infer<typeof UsageResponse>;
@@ -124,7 +126,8 @@ export function UsagePage() {
   const fmt = metric === "cost" ? usd : tokens;
   return (
     <>
-      <PageHeader title="AI cost and usage" />
+      <PageHeader title="AI use" />
+      <PageFilters label="Cost or requests" filters={AI_FILTERS} current="cost" />
       <div className="usage-controls">
         <div className="tabs" role="group" aria-label="Range">
           {RANGES.map((r) => (

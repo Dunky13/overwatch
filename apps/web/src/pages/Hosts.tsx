@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { Link, useParams } from "react-router";
+import { useState } from "react";
+import { Link, useLocation, useParams } from "react-router";
 import type { z } from "zod";
 import {
   jobWaiting,
@@ -13,8 +13,7 @@ import {
 import { HostName, identity } from "../identity.tsx";
 import { Icon } from "../icons.tsx";
 import { Kpi, KpiRow, Ring } from "../kpi.tsx";
-import { MetricChart, UNIT_FORMAT } from "../metricChart.tsx";
-import { seriesUnit } from "../series.ts";
+import { MetricChart } from "../metricChart.tsx";
 import { bytes, percent, piThrottleFlags, plural, ratioPercent, relTime, uptime } from "../format.ts";
 import { GoingOnSections } from "../goingOn.tsx";
 import {
@@ -26,16 +25,22 @@ import {
   useUpdateHost,
   useWhatsGoingOn,
 } from "../queries.ts";
-import { shortName, useK3sData, useProxmoxData } from "../integrations.ts";
+import { useK3sData, useProxmoxData } from "../integrations.ts";
+import { ThingRow } from "../containerRow.tsx";
 import { HostLink } from "../links.tsx";
+import { aboutHost, isNode, type Machine, oldTogether, useMachines } from "../machines.ts";
+import { MACHINE_FILTERS } from "../nav.ts";
+import { PageFilters } from "../pageFilters.tsx";
 import { NotChecked } from "./HomelabGuest.tsx";
 import { Findings } from "./HomelabSecurity.tsx";
 import { Attention, headline, together } from "./Overview.tsx";
+import { Disks } from "./Storage.tsx";
+import { WakeSection } from "./WakeDevices.tsx";
 import { DiscoveredStrip, NotMonitored, ROLES, RoleChips } from "../onboarding.tsx";
 import { errorMessage } from "../api.ts";
 import { useToast } from "../toast.tsx";
-import { Async, Badge, Empty, JsonTree, Loading, Meter, PageHeader, Section, Sparkline, Time } from "../ui.tsx";
-import { HOUR, RANGES, useHostSeries } from "../useSeries.ts";
+import { Async, Badge, Empty, JsonTree, Loading, Meter, PageHeader, Section, Time } from "../ui.tsx";
+import { RANGES } from "../useSeries.ts";
 
 /** One word for a machine, and its row style. "Not responding" is trouble; "Off" was done on purpose. */
 export const hostState = (h: Pick<HostSummary, "online" | "asleep">): [word: string, style: string] =>
@@ -204,56 +209,6 @@ export function GuestRows({ guests, open = false }: { guests: PveGuest[]; open?:
   );
 }
 
-const HISTORY = [
-  { id: "host.cpu", label: "CPU" },
-  { id: "host.mem", label: "Memory" },
-  { id: "host.net.rx", label: "Network in" },
-] as const;
-
-function History({ hosts }: { hosts: { id: string; name: string }[] }) {
-  const [series, setSeries] = useState<(typeof HISTORY)[number]["id"]>("host.cpu");
-  const lines = useHostSeries(series, hosts, HOUR);
-  const format = UNIT_FORMAT[seriesUnit(series)];
-  return (
-    <Section
-      title="Last hour"
-      aside={
-        <div className="seg" role="group" aria-label="What to show">
-          {HISTORY.map((m) => (
-            <button key={m.id} type="button" aria-pressed={series === m.id} onClick={() => setSeries(m.id)}>
-              {m.label}
-            </button>
-          ))}
-        </div>
-      }
-    >
-      <ul className="multiples">
-        {hosts.map((h, i) => {
-          const points = lines[i]?.points ?? [];
-          const last = points.at(-1);
-          return (
-            <li key={h.id}>
-              <Link to={`/hosts/${h.id}`} className="multiple">
-                <span className="multiple-head">
-                  <HostName name={h.name} />
-                  <b className="mono">{last ? format(last.v) : "n/a"}</b>
-                </span>
-                <Sparkline
-                  points={points}
-                  label={`${h.name}, last hour`}
-                  floor={0}
-                  {...(series === "host.net.rx" ? {} : { ceil: 100 })}
-                  color={identity(h.name).color}
-                />
-              </Link>
-            </li>
-          );
-        })}
-      </ul>
-    </Section>
-  );
-}
-
 /** "4 on, 1 not responding, 7 switched off on purpose" */
 export function machineSummary(list: Pick<HostSummary, "online" | "asleep">[]): string {
   const on = list.filter((h) => h.online).length;
@@ -264,146 +219,216 @@ export function machineSummary(list: Pick<HostSummary, "online" | "asleep">[]): 
     .join(", ");
 }
 
-export function HostsPage() {
-  const q = useHosts();
-  const pve = useProxmoxData();
-  const hosts = useMemo(
-    () => (q.data?.hosts ?? []).filter((h) => !h.asleep).map((h) => ({ id: h.id, name: h.name })),
-    [q.data],
+const canUpdate = (h: HostSummary) => h.outdated && h.online && !h.updateRequested && !updatesOff(h);
+
+function MachineRow({ m, complete }: { m: Machine; complete: boolean }) {
+  const { name, h, node, needs, facts, unsure } = m;
+  const cpu = h ? h.cpuPercent : node && node.cpu * 100;
+  const mem = h
+    ? h.memUsedBytes === null || h.memTotalBytes === null
+      ? null
+      : ratioPercent(h.memUsedBytes, h.memTotalBytes)
+    : node && ratioPercent(node.mem, node.maxmem);
+  const on = h ? h.online : node?.status === "online";
+  const todo = h !== null && canUpdate(h) && needs.some((n) => n.kind === "daemon-outdated");
+  return (
+    <ThingRow
+      to={h && `/hosts/${h.id}`}
+      name={<HostName name={name} />}
+      tone={needs[0]?.tone ?? (on && complete && !unsure ? "ok" : "muted")}
+      lines={needs.map((n) => n.text)}
+      meta={[h ? kindOf(h) : "Proxmox node without Overwatch", ...facts].join(", ")}
+      status={
+        on ? null : (
+          <span className={`row-status st-${h ? hostState(h)[1] : "warn"}`}>
+            <i aria-hidden="true" />
+            {h ? hostState(h)[0] : node?.status}
+          </span>
+        )
+      }
+    >
+      {todo ? (
+        <UpdateNow hosts={[h]}>Update the daemon</UpdateNow>
+      ) : on ? (
+        <span className="row-bars">
+          {cpu === null ? null : <MeterCell name="CPU" value={cpu} label={`${name} CPU`} peak={h?.peaks.cpu} />}
+          {mem === null ? null : <MeterCell name="Mem" value={mem} label={`${name} memory`} peak={h?.peaks.mem} />}
+          {h?.diskMaxPercent == null ? null : (
+            <MeterCell
+              name="Disk"
+              value={h.diskMaxPercent}
+              label={`${name} fullest disk`}
+              extra={h.diskMaxMount ?? undefined}
+            />
+          )}
+        </span>
+      ) : null}
+    </ThingRow>
+  );
+}
+
+function ProxmoxTasks() {
+  const tasks = useProxmoxData().data?.tasks ?? [];
+  const failed = tasks.filter((t) => t.endedAt !== null && t.status !== "OK").length;
+  return tasks.length === 0 ? null : (
+    <details className="drill">
+      <summary>
+        Recent Proxmox tasks ({tasks.length}
+        {failed > 0 ? `, ${failed} not OK` : ""})
+      </summary>
+      <table className="rtable">
+        <thead>
+          <tr>
+            <th scope="col">Task</th>
+            <th scope="col">Machine</th>
+            <th scope="col">Result</th>
+            <th scope="col">Started</th>
+          </tr>
+        </thead>
+        <tbody>
+          {tasks.map((t) => (
+            <tr key={t.upid}>
+              <th scope="row" data-label="Task">
+                {t.type}
+                <span className="muted small block">{t.user}</span>
+              </th>
+              <td data-label="Machine">
+                <HostLink name={t.node}>{t.node}</HostLink>
+              </td>
+              <td data-label="Result">
+                {t.endedAt === null ? (
+                  <Badge tone="info">running</Badge>
+                ) : (
+                  <Badge tone={t.status === "OK" ? "ok" : "bad"}>{t.status ?? "done"}</Badge>
+                )}
+              </td>
+              <td data-label="Started">
+                <Time iso={t.startedAt} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
+function MachineList({ onlyNeeds, all }: { onlyNeeds: boolean; all: NonNullable<ReturnType<typeof useMachines>> }) {
+  const { list, complete, failed } = all;
+  const hosts = list.flatMap((m) => m.h ?? []);
+  const needs = list.filter((m) => m.needs.length > 0);
+  const asleep = list.filter((m) => m.needs.length === 0 && m.h?.asleep);
+  const rest = list.filter((m) => m.needs.length === 0 && !m.h?.asleep);
+  const groups = [
+    { title: "No problem found, but not everything is checked", part: rest.filter((m) => m.unsure || !complete) },
+    { title: "No problem found", part: rest.filter((m) => !m.unsure && complete) },
+  ].filter(({ part }) => part.length > 0);
+  if (list.length === 0)
+    return (
+      <Empty title="No machines yet">
+        Add one under <Link to="/settings">Settings</Link>.
+      </Empty>
+    );
+  const peaks = (
+    <span className="muted small">
+      <span className="peak-key" aria-hidden="true" /> 24 h peak
+    </span>
+  );
+  const rows = (part: Machine[], title: string) => (
+    <ul className="rows bars-3" aria-label={title}>
+      {part.flatMap((m) => [
+        <MachineRow key={m.h?.id ?? m.name} m={m} complete={complete} />,
+        <GuestRows key={`${m.name}-guests`} guests={m.guests} />,
+      ])}
+    </ul>
   );
   return (
     <>
-      <PageHeader title="Machines" {...(q.data ? { lede: machineSummary(q.data.hosts) } : {})} />
-      <DiscoveredStrip />
-      <Async q={q} label="Loading machines">
-        {({ hosts: list }) => {
-          const guests = (pve.data?.guests ?? []).filter((g) => !g.template);
-          // Each Proxmox node belongs to the first host whose name or hostname matches it.
-          const nodeHost = new Map<string, string>();
-          for (const h of list)
-            for (const n of [shortName(h.name), shortName(h.info?.hostname ?? "")])
-              if (n && !nodeHost.has(n)) nodeHost.set(n, h.id);
-          const guestsOf = (hostId: string) => guests.filter((g) => nodeHost.get(shortName(g.node)) === hostId);
-          const asleep = list.filter((h) => h.asleep);
-          // Trouble first.
-          const awake = list.filter((h) => !h.asleep).toSorted((a, b) => Number(a.online) - Number(b.online));
-          const orphanNodes = [...new Set(guests.map((g) => g.node))].filter((n) => !nodeHost.has(shortName(n)));
-          return list.length === 0 ? (
-            <Empty title="No machines yet">
-              Add one under <Link to="/settings">Settings</Link>.
-            </Empty>
-          ) : (
-            <>
-              <OldDaemons hosts={list} />
-              <Section
-                title="Right now"
-                aside={
-                  <span className="muted small">
-                    <span className="peak-key" aria-hidden="true" /> 24 h peak
-                  </span>
-                }
-              >
-                <ul className={list.some((h) => h.gpuPercent !== null) ? "rows has-gpu" : "rows"}>
-                  {awake.flatMap((h) => [
-                    <li key={h.id} className="row">
-                      <Link to={`/hosts/${h.id}`} className="row-link">
-                        <span className="row-main">
-                          <HostName name={h.name} />
-                          <span className="muted small">{kindOf(h)}</span>
-                        </span>
-                        <span className={`row-status st-${hostState(h)[1]}`}>
-                          <i aria-hidden="true" />
-                          {hostState(h)[0]}
-                        </span>
-                        <span className="row-bars">
-                          {h.cpuPercent === null ? (
-                            <span className="muted small">CPU n/a</span>
-                          ) : (
-                            <MeterCell name="CPU" value={h.cpuPercent} label={`${h.name} CPU`} peak={h.peaks.cpu} />
-                          )}
-                          {h.memUsedBytes === null || h.memTotalBytes === null ? null : (
-                            <MeterCell
-                              name="Mem"
-                              value={ratioPercent(h.memUsedBytes, h.memTotalBytes)}
-                              label={`${h.name} memory`}
-                              peak={h.peaks.mem}
-                            />
-                          )}
-                          {h.gpuPercent === null ? null : (
-                            <MeterCell name="GPU" value={h.gpuPercent} label={`${h.name} GPU`} peak={h.peaks.gpu} />
-                          )}
-                        </span>
-                        <span className="row-age muted small">
-                          <Time iso={h.lastSeenAt} />
-                        </span>
-                        <Icon name="chevron" size={12} />
-                      </Link>
-                      {h.outdated || h.updateRequested || h.piThrottled ? (
-                        <span className="row-extra">
-                          {/* The notice above the list has the button. */}
-                          {h.outdated || h.updateRequested ? <DaemonVersion h={h} button={false} /> : null}
-                          {h.piThrottled ? <Badge tone="warn">Slowed down by power or heat</Badge> : null}
-                        </span>
-                      ) : null}
-                    </li>,
-                    <GuestRows key={`${h.id}-guests`} guests={guestsOf(h.id)} />,
-                  ])}
-                  {orphanNodes.flatMap((n) => [
-                    <li key={n} className="row">
-                      <span className="row-main">
-                        <HostName name={n} />
-                        <span className="muted small">Proxmox node without a daemon</span>
-                      </span>
-                    </li>,
-                    <GuestRows key={`${n}-guests`} guests={guests.filter((g) => g.node === n)} />,
-                  ])}
-                </ul>
-              </Section>
-              {asleep.length > 0 ? (
-                <details className="drill">
-                  <summary>
-                    {asleep.length}{" "}
-                    {asleep.every((h) => h.roles.includes("pi"))
-                      ? asleep.length === 1
-                        ? "Raspberry Pi"
-                        : "Raspberry Pis"
-                      : "machines"}{" "}
-                    switched off on purpose
-                  </summary>
-                  <p className="muted small">
-                    The cluster took them out of service before they went off. If the Pi scale-down did that, they come
-                    back by themselves when there is work.
-                  </p>
-                  <ul className="rows">
-                    {asleep.map((h) => (
-                      <li key={h.id} className="row">
-                        <Link to={`/hosts/${h.id}`} className="row-link">
-                          <span className="row-main">
-                            <HostName name={h.name} />
-                            <span className="muted small">{kindOf(h)}</span>
-                          </span>
-                          <span className={`row-status st-${hostState(h)[1]}`}>
-                            <i aria-hidden="true" />
-                            {hostState(h)[0]}
-                          </span>
-                          <span className="row-age muted small">
-                            <Time iso={h.lastSeenAt} />
-                          </span>
-                          <Icon name="chevron" size={12} />
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              ) : null}
-              <History hosts={hosts} />
-              <Section title="Not monitored" aside={<span className="muted small">Seen elsewhere, no daemon yet</span>}>
-                <NotMonitored />
-              </Section>
-            </>
-          );
-        }}
+      <NotChecked what={failed} />
+      {oldTogether(hosts) ? <OldDaemons hosts={hosts} /> : null}
+      {needs.length > 0 ? (
+        <Section title="Needs you" aside={peaks}>
+          {rows(needs, "Needs you")}
+        </Section>
+      ) : onlyNeeds ? (
+        <Empty title={complete ? "No machine needs you" : "Not everything is checked yet"} />
+      ) : null}
+      {onlyNeeds ? null : (
+        <>
+          {groups.map(({ title, part }, i) => (
+            <Section key={title} title={title} aside={needs.length === 0 && i === 0 ? peaks : null}>
+              {rows(part, title)}
+            </Section>
+          ))}
+          {asleep.length > 0 ? (
+            <details className="drill">
+              <summary>
+                {asleep.length}{" "}
+                {asleep.every((m) => m.h?.roles.includes("pi"))
+                  ? asleep.length === 1
+                    ? "Raspberry Pi"
+                    : "Raspberry Pis"
+                  : "machines"}{" "}
+                switched off on purpose
+              </summary>
+              <p className="muted small">
+                The cluster took them out of service before they went off. If the Pi scale-down did that, they come back
+                by themselves when there is work.
+              </p>
+              {rows(asleep, "Switched off on purpose")}
+            </details>
+          ) : null}
+          <ProxmoxTasks />
+        </>
+      )}
+    </>
+  );
+}
+
+/** What is on the network without Overwatch: turn it on, or put Overwatch on it. */
+function OtherDevices() {
+  const lab = useHomelab();
+  return (
+    <>
+      <Async q={lab} label="Loading devices">
+        {(l) => <WakeSection devices={l.devices} suggestions={l.suggestions} />}
       </Async>
+      <Section title="Not monitored" aside={<span className="muted small">Seen elsewhere, no daemon yet</span>}>
+        <NotMonitored />
+      </Section>
+    </>
+  );
+}
+
+type Filter = (typeof MACHINE_FILTERS)[number]["id"];
+
+/** Every machine once. Its disks and the devices without Overwatch are other sides of the same page. */
+export function HostsPage({ filter }: { filter?: Filter }) {
+  const { hash } = useLocation();
+  const at = filter ?? (hash === "#needs" ? "needs" : "all");
+  const q = useHosts();
+  const all = useMachines();
+  return (
+    <>
+      <PageHeader title="Machines" {...(q.data ? { lede: machineSummary(q.data.hosts) } : {})} />
+      <PageFilters
+        label="Which machines"
+        filters={MACHINE_FILTERS}
+        current={at}
+        counts={{ all: all?.list.length, needs: all?.needs }}
+      />
+      {at === "disks" ? (
+        <Disks />
+      ) : at === "devices" ? (
+        <OtherDevices />
+      ) : (
+        <>
+          <DiscoveredStrip />
+          <Async q={q} label="Loading machines">
+            {() => all && <MachineList all={all} onlyNeeds={at === "needs"} />}
+          </Async>
+        </>
+      )}
     </>
   );
 }
@@ -565,20 +590,6 @@ function HostSettings({ host }: { host: HostSummary }) {
     </form>
   );
 }
-
-/** Whether a Proxmox or cluster node of this name is this machine. */
-const isNode = (h: HostSummary, node: string) =>
-  [h.name, h.info?.hostname ?? ""].some((n) => n !== "" && shortName(n) === shortName(node));
-
-// Items about a node carry its name, not the machine: its Proxmox storage, its place in the cluster.
-const NODE_ITEM = /^(?:disk:pve|k3s-node|homelab:unchecked|backups-run-failed):([^:]+)/;
-
-/** Everything on Home that is about this machine. */
-export const aboutHost = (items: AttentionItem[], h: HostSummary): AttentionItem[] =>
-  items.filter((it) => {
-    const node = NODE_ITEM.exec(it.id)?.[1];
-    return it.host?.id === h.id || it.hosts?.includes(h.id) || (node !== undefined && isNode(h, node));
-  });
 
 type Detail = z.infer<typeof HostDetail>;
 

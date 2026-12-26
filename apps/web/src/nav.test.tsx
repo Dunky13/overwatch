@@ -13,8 +13,12 @@ describe("locate", () => {
     expect(at("/homelab#backups")).toBe("Homelab > Containers");
     expect(at("/homelab#security")).toBe("Homelab > Security");
     expect(at("/homelab/guests/614")).toBe("Homelab > Containers");
-    expect(at("/homelab#nodes")).toBe("Machines > Proxmox nodes");
-    expect(at("/hosts/abc?tab=x#disks")).toBe("Machines > All machines");
+    expect(at("/homelab#wake")).toBe("Machines > Machines");
+    expect(at("/storage?disk=x")).toBe("Machines > Machines");
+    expect(at("/hosts/abc?tab=x#disks")).toBe("Machines > Machines");
+    expect(at("/dev")).toBe("Code > Agents");
+    expect(at("/dev#threads")).toBe("Code > Agents");
+    expect(at("/projects?filter=dirty")).toBe("Code > Projects");
     expect(at("/homelabs")).toBeNull();
   });
   it("gives every page one address", () => {

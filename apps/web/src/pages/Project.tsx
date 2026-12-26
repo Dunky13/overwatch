@@ -1,12 +1,13 @@
 import { useMemo } from "react";
 import { Link } from "react-router";
-import { isT3Transcript, jobWaiting, type ProjectView, type ThreadView } from "@overwatch/protocol";
+import { isT3Transcript, jobWaiting, type ThreadView } from "@overwatch/protocol";
 import type { z } from "zod";
 import { plural, relTime, usd } from "../format.ts";
+import { CiRun, PrRow, RepoRow } from "../forgeRows.tsx";
 import { GoingOnSections } from "../goingOn.tsx";
 import { CommitHeatmap, type DayCount } from "../heatmap.tsx";
 import { useForgesData } from "../integrations.ts";
-import { HostLink, webOf } from "../links.tsx";
+import { HostLink } from "../links.tsx";
 import {
   useHosts,
   useOverview,
@@ -17,95 +18,14 @@ import {
   useUsage,
   useWhatsGoingOn,
 } from "../queries.ts";
-import { projectName } from "../threadStats.ts";
+import { aboutProject, checkouts, hostOf, onForges, type OnForge, type Scope, scopeOf } from "../projects.ts";
 import { Async, Empty, Loading, PageHeader, Section, Time } from "../ui.tsx";
-import { CiRun, PrRow, RepoRow, SOURCE_LABEL } from "./Dev.tsx";
+import { SOURCE_LABEL } from "./Dev.tsx";
 import { NotChecked } from "./HomelabGuest.tsx";
 import { Attention, headline } from "./Overview.tsx";
-import { byRepo, RepoRows, type Repo } from "./Projects.tsx";
+import { RepoRows } from "./Projects.tsx";
 
 type Thread = z.infer<typeof ThreadView>;
-
-const checkouts = (r: Repo): ProjectView[] => [r.main, ...r.worktrees];
-const hostOf = (r: Repo) => r.main.hostId;
-const sameUrl = (a: string, b: string) => a.replace(/\/$/, "").toLowerCase() === b.replace(/\/$/, "").toLowerCase();
-
-type Scope = {
-  name: string;
-  /** The opened repository first, then its clones: same remote, on any machine. */
-  repos: Repo[];
-  /** Its page on the forge, from the git remote. */
-  web: string | null;
-  /** Whether a folder, or the bare name an agent job reports, belongs to this project. */
-  owns: (hostId: string, project: string | null) => boolean;
-  /** A bare name that this project shares with another repository on that machine. */
-  shares: (hostId: string, project: string | null) => boolean;
-  /** For figures that name a folder but no machine: "shared" when another project uses that folder elsewhere. */
-  anywhere: (folder: string) => "mine" | "shared" | null;
-};
-
-const and = new Intl.ListFormat("en");
-
-/** Everything that is this project, wherever it is checked out. Null when no machine reports the folder. */
-export function scopeOf(all: ProjectView[], host: string | null, path: string): Scope | null {
-  const repos = byRepo(all);
-  const start = repos.find(
-    (r) => (host === null || hostOf(r) === host) && (r.path === path || checkouts(r).some((p) => p.path === path)),
-  );
-  if (!start) return null;
-  const web = webOf(start.main);
-  const mine = repos.filter((r) => {
-    const w = webOf(r.main);
-    return r === start || (web !== null && w !== null && sameUrl(w, web));
-  });
-  const folders = new Map<string, Repo>();
-  const names = new Map<string, Set<Repo>>();
-  for (const r of repos)
-    for (const [folder, name] of [[r.path, projectName(r.path)], ...checkouts(r).map((p) => [p.path, p.name])]) {
-      const key = `${hostOf(r)}:${name}`;
-      folders.set(`${hostOf(r)}:${folder}`, r);
-      names.set(key, (names.get(key) ?? new Set()).add(r));
-    }
-  // The deepest folder wins, so a repository inside another one keeps its own work.
-  const byFolder = (hostId: string, cwd: string): Repo | null => {
-    for (let f = cwd; f; f = f.slice(0, f.lastIndexOf("/"))) {
-      const repo = folders.get(`${hostId}:${f}`);
-      if (repo) return repo;
-    }
-    return null;
-  };
-  // Work runs in repositories: a leftover folder outside git does not make a name ambiguous.
-  const byName = (hostId: string, name: string): Repo[] => {
-    const named = [...(names.get(`${hostId}:${name}`) ?? [])];
-    const inGit = named.filter((r) => r.main.git);
-    return inGit.length > 0 ? inGit : named;
-  };
-  const hostIds = [...new Set(repos.map(hostOf))];
-  const isMine = (r: Repo) => mine.includes(r);
-  return {
-    name: projectName(start.path),
-    repos: [start, ...mine.filter((r) => r !== start)],
-    web,
-    owns: (hostId, project) => {
-      if (!project) return false;
-      if (project.startsWith("/")) {
-        const repo = byFolder(hostId, project);
-        return repo !== null && isMine(repo);
-      }
-      const named = byName(hostId, project);
-      return named.length > 0 && named.every(isMine);
-    },
-    shares: (hostId, project) => {
-      if (!project || project.startsWith("/")) return false;
-      const named = byName(hostId, project);
-      return named.some(isMine) && !named.every(isMine);
-    },
-    anywhere: (folder) => {
-      const users = hostIds.flatMap((h) => byFolder(h, folder) ?? []);
-      return users.some(isMine) ? (users.every(isMine) ? "mine" : "shared") : null;
-    },
-  };
-}
 
 /** Commits per day. Clones hold the same commits, so a day counts once: the highest of them. */
 export function mergeDays(lists: DayCount[][]): DayCount[] {
@@ -114,6 +34,7 @@ export function mergeDays(lists: DayCount[][]): DayCount[] {
   return [...days].map(([date, count]) => ({ date, count })).toSorted((a, b) => a.date.localeCompare(b.date));
 }
 
+const and = new Intl.ListFormat("en");
 const THREADS_SHOWN = 8;
 
 function EarlierThreads({ threads }: { threads: Thread[] }) {
@@ -144,9 +65,6 @@ function EarlierThreads({ threads }: { threads: Thread[] }) {
     </Section>
   );
 }
-
-type Forge = NonNullable<ReturnType<typeof useForgesData>["data"]>["forges"][number];
-type OnForge = { forge: Forge; repo: Forge["repos"][number] };
 
 function CiAndPrs({ found, down }: { found: OnForge[]; down: string[] }) {
   return (
@@ -249,10 +167,7 @@ function ProjectDetail({ scope, unread }: { scope: Scope; unread: Unread }) {
     return <Loading label="Loading project" />;
 
   const { web } = scope;
-  const found: OnForge[] = (forges.data?.forges ?? []).flatMap((forge) => {
-    const repo = web === null ? undefined : forge.repos.find((r) => sameUrl(r.htmlUrl, web));
-    return repo ? [{ forge, repo }] : [];
-  });
+  const found = onForges(forges.data?.forges ?? [], web);
   const hostNames = [...new Set(scope.repos.map((r) => r.main.hostName))];
   const hostIds = new Set(scope.repos.map(hostOf));
   const silent = (hosts.data?.hosts ?? []).filter((h) => !h.online);
@@ -265,14 +180,7 @@ function ProjectDetail({ scope, unread }: { scope: Scope; unread: Unread }) {
   const jobIds = new Set(myJobs.map((j) => `${j.hostId}:${j.id}`));
   const unclear = jobs.filter((j) => j.kind !== "lease" && scope.shares(j.hostId, j.project)).length;
 
-  const attention = overview.data?.attention.filter((it) =>
-    it.path !== undefined && it.host
-      ? scope.owns(it.host.id, it.path)
-      : it.source.type === "job"
-        ? jobIds.has(it.source.id)
-        : it.source.type === "repo" &&
-          found.some((f) => it.source.id === f.repo.fullName && it.id.includes(`:${f.forge.name}:`)),
-  );
+  const attention = overview.data && aboutProject(overview.data.attention, scope, found, jobs);
 
   // The hub names a thread's folder only by its last part, so look the folder up.
   const threadsOf = new Map<string, boolean>();

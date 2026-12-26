@@ -6,7 +6,7 @@ import { identity } from "../identity.tsx";
 import { useProxmoxData } from "../integrations.ts";
 import { HostLink, useLinkedRow } from "../links.tsx";
 import { useHostDetails, useHosts, useIgnoredVolumes, useSetVolumeIgnored } from "../queries.ts";
-import { Async, Empty, PageHeader } from "../ui.tsx";
+import { Async, Empty } from "../ui.tsx";
 
 type Disk = {
   key: string;
@@ -20,7 +20,8 @@ type Disk = {
 export const LOW_SPACE = 0.85;
 export const lowSpace = (d: { total: number; used: number }): boolean => d.total > 0 && d.used / d.total >= LOW_SPACE;
 
-export function StoragePage() {
+/** Every disk of every machine, and the storage of Proxmox. */
+export function Disks() {
   const hosts = useHosts();
   const list = hosts.data?.hosts ?? [];
   const details = useHostDetails(list.map((h) => h.id));
@@ -112,7 +113,6 @@ export function StoragePage() {
   }));
   return (
     <>
-      <PageHeader title="Storage" />
       <Async q={hosts} label="Loading storage">
         {() =>
           all.length === 0 ? (

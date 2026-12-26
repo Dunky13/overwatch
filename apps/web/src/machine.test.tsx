@@ -5,7 +5,8 @@ import { MemoryRouter, Route, Routes } from "react-router";
 import { hostDetails, hostSummaries } from "./demo/fixtures.ts";
 import { homelab, overview } from "./demo/fixtures-integrations.ts";
 import { mockResponse } from "./demo/mock.ts";
-import { aboutHost, HostDetailPage } from "./pages/Hosts.tsx";
+import { aboutHost } from "./machines.ts";
+import { HostDetailPage } from "./pages/Hosts.tsx";
 import { ToastProvider } from "./toast.tsx";
 
 const open = (id: string, answer: typeof mockResponse = mockResponse) => {
@@ -30,14 +31,14 @@ afterEach(() => vi.unstubAllGlobals());
 describe("a machine's page", () => {
   it("opens with its problems, then what runs, what lives there, and the charts", async () => {
     await open("borealis");
-    expect(screen.getByText(/^Workstation, on for .*1 thing to look at/)).toBeInTheDocument();
+    expect(screen.getByText(/^Workstation, on for .*2 things to look at/)).toBeInTheDocument();
     const problems = screen.getByRole("list", { name: /most urgent first/ });
     expect(within(problems).getByRole("link", { name: /\/data is 88% full/ })).toHaveAttribute(
       "href",
       expect.stringContaining("/storage?disk="),
     );
     // About this page itself: a button for what to do, not a link back to where you are.
-    expect(within(problems).queryByRole("link", { name: /older daemon/ })).toBeNull();
+    expect(within(problems).queryByRole("link", { name: /daemon 0\.1\.9 is outdated/ })).toBeNull();
     expect(await within(problems).findByRole("button", { name: /Update the daemon/ })).toBeInTheDocument();
     expect(within(problems).getByRole("link", { name: "Compare" })).toHaveAttribute("href", "#agent-config");
     const order = headings();

@@ -43,7 +43,11 @@ const TOGETHER: Record<string, { title: (items: number, subjects: number) => str
     title: (_, n) => `${n} ${n === 1 ? "project has" : "projects have"} uncommitted work older than 3 days`,
     href: "/projects?filter=dirty",
   },
-  unpushed: { title: (n) => `${n} projects have branches that were never pushed`, href: "/projects?filter=unpushed" },
+  // Clones on other machines are one project there.
+  unpushed: {
+    title: (_, n) => `${n} ${n === 1 ? "project has" : "projects have"} branches that were never pushed`,
+    href: "/projects?filter=unpushed",
+  },
   "no-remote": { title: (n) => `${n} projects have no remote`, href: "/projects?filter=no-remote" },
   "daemon-outdated": { title: (n) => `${n} machines run an old Overwatch daemon`, href: "/hosts" },
   "host-silent": { title: (n) => `${n} machines stopped reporting`, href: "/hosts" },

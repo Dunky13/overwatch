@@ -141,38 +141,44 @@ describe("queue page", () => {
     expect(screen.getByRole("button", { name: "Reorder" })).toBeDisabled();
   });
 
-  it("labels leases by lane in the Jobs list and keeps the KPIs to command jobs", async () => {
+  it("shows a job once: in its lane while it is there, below when it has ended", async () => {
     const cmd = { ...job(20, "unit tests"), state: "running", exitCode: null, finishedAt: null, lane: "default" };
     renderQueue({
-      jobs: [
-        cmd,
-        lease(1, "held"),
-        { ...lease(2, "queued", 1), project: "" },
-        { ...lease(3, "dropped"), phase: "Dropped (owner exited)" },
-      ],
+      jobs: [cmd, lease(1, "held"), lease(2, "queued", 1), { ...lease(3, "dropped"), phase: "Dropped (owner exited)" }],
       lanes: [lane("h1"), lane("h1", { name: "default", label: "Default", concurrency: 2, held: 0, waiting: 0 })],
     });
-    const jobsList = (await screen.findByRole("heading", { name: "Jobs" })).closest("section")!;
-    expect(jobsList.textContent).toContain("CodeRabbit lease");
-    expect(jobsList.textContent).not.toContain("no project");
-    // Held is a visible text state on its row, not only a tooltip.
-    expect(within(jobsList).getByText("Held")).toBeInTheDocument();
+    const ended = (await screen.findByRole("heading", { name: "Finished" })).closest("section")!;
+    expect(screen.getAllByText("unit tests")).toHaveLength(1);
+    expect(within(ended).queryByText("unit tests")).toBeNull();
     // An ended lease says why, so a lost place in the lane is visible.
-    expect(within(jobsList).getByText("Dropped (owner exited)")).toBeInTheDocument();
-    // One running command; the held lease and the waiting lease are left to the lane headers.
-    expect(screen.getByLabelText("1 of 1 jobs running")).toBeInTheDocument();
-    const kpis = screen.getByRole("list", { name: "Queue summary" });
-    expect(within(kpis).getByText("Queued").closest("li")).toHaveTextContent(/Queued\s*0/);
+    expect(within(ended).getByText("Dropped (owner exited)")).toBeInTheDocument();
+    // The held lease and the waiting lease are left to the lane headers.
+    expect(screen.getByText("1 running, 0 waiting", { selector: "p" })).toBeInTheDocument();
+  });
+
+  it("marks the linked job in its lane too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ jobs: three, lanes: [lane("h1")] })))),
+    );
+    Element.prototype.scrollIntoView = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/queue?job=h1%3A3"]}>
+          <QueuePage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect((await screen.findByText("#3 stories")).closest("li")).toHaveAttribute("aria-current", "true");
   });
 
   it("calls a cancelled job Cancelled and leaves it out of the failures", async () => {
     renderQueue({ jobs: [{ ...job(22, "stopped build"), state: "done", exitCode: 130 }], lanes: [lane("h1")] });
     expect((await screen.findAllByText(/^Cancelled/)).length).toBeGreaterThan(0);
-    const kpis = screen.getByRole("list", { name: "Queue summary" });
-    expect(within(kpis).getByText("Failed 24 h").closest("li")).toHaveTextContent(/Failed 24 h\s*0/);
+    expect(screen.getByText("0 running, 0 waiting", { selector: "p" })).toBeInTheDocument();
   });
 
-  it("labels lane-row leases, ignores held leases and paused jobs in Running and Machines busy", async () => {
+  it("labels lane-row leases, and does not call a paused job running", async () => {
     const paused = { ...job(21, "paused build"), state: "paused", exitCode: null, finishedAt: null, lane: "default" };
     renderQueue({
       jobs: [paused, { ...lease(1, "held"), project: "" }, lease(2, "queued", 1), lease(3, "held", undefined, "h2")],
@@ -181,10 +187,10 @@ describe("queue page", () => {
     expect(await screen.findByRole("list", { name: "CodeRabbit on mbp entries" })).toHaveTextContent(
       "CodeRabbit lease",
     );
-    // Neither the paused command nor the held leases count as running or make a host busy.
-    expect(screen.getByLabelText("0 of 1 jobs running")).toBeInTheDocument();
-    expect(screen.getByLabelText("0 of 2 machines busy")).toBeInTheDocument();
-    expect(screen.getByText("agent jobs waiting")).toBeInTheDocument();
+    expect(screen.getByText("0 running, 0 waiting", { selector: "p" })).toBeInTheDocument();
+    // No lane of its machine is this one's: it is not lost.
+    const other = screen.getByRole("heading", { name: "Other jobs" }).closest("section")!;
+    expect(within(other).getByText("Paused")).toBeInTheDocument();
   });
 
   it("falls back to the raw lane name, then to Queue, when a lease's lane is unknown", async () => {

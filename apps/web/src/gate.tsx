@@ -50,6 +50,3 @@ export const TailscaleGate = ({ children }: Kids<"tailscale">) => (
 export const K3sGate = ({ children }: Kids<"k3s">) => (
   <Gate id="k3s" title="k3s" render={(s) => (s.id === "k3s" ? children(s.data) : null)} />
 );
-export const ForgesGate = ({ children }: Kids<"forges">) => (
-  <Gate id="forges" title="Forges" render={(s) => (s.id === "forges" ? children(s.data) : null)} />
-);

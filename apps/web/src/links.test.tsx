@@ -3,12 +3,11 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { useLayoutEffect, type ReactElement } from "react";
 import { MemoryRouter } from "react-router";
 import type { ProjectView } from "@overwatch/protocol";
-import { forges, k3s } from "./demo/fixtures-integrations.ts";
+import { k3s } from "./demo/fixtures-integrations.ts";
 import { hostSummaries, projects } from "./demo/fixtures.ts";
 import { findProject, HostLink, useLinkedRow } from "./links.tsx";
 import { NotReady } from "./pages/Cluster.tsx";
-import { FailingCi } from "./pages/Dev.tsx";
-import { ForgesSnapshot, HostList, K3sSnapshot, ProjectList } from "@overwatch/protocol";
+import { HostList, K3sSnapshot, ProjectList } from "@overwatch/protocol";
 
 const { hosts } = HostList.parse({ hosts: hostSummaries });
 const all = ProjectList.parse({ projects, total: projects.length }).projects;
@@ -84,16 +83,6 @@ describe("a link opens at the problem", () => {
     expect(screen.getByText("a")).not.toHaveAttribute("aria-current");
     await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
     expect(top.mock.invocationCallOrder[0]).toBeLessThan(scroll.mock.invocationCallOrder[0] ?? 0);
-  });
-
-  it("names the failed run of a repository and opens it", () => {
-    show(<FailingCi forges={ForgesSnapshot.parse(forges).forges} linked={() => ({})} />);
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    expect(screen.getByRole("listitem")).toHaveTextContent(/acme\/ledger-api, main/);
-    expect(screen.getByRole("link", { name: "Open the run" })).toHaveAttribute(
-      "href",
-      "https://git.example.com/acme/ledger-api/actions/runs/311",
-    );
   });
 
   it("shows why a pod is not ready, and says so when the one asked for is fine again", () => {

@@ -22,11 +22,15 @@ These come first where they differ from the older principles below.
 - **Home fixes what it can.** When one action solves an item, its row has the button. A tap asks one question with what will happen and
   its warnings, a second starts it, and the row shows how it goes. `apps/web/src/fixRow.tsx` lists these items.
 - **One problem, one button.** When a single action solves it, the other ways move under a fold.
-- **A problem opens at the problem.** Its link carries the item (`/cluster?pod=…`, `/dev?repo=…`, `/storage?disk=…`), and the page marks
+- **A problem opens at the problem.** Its link carries the item (`/cluster?pod=…`, `/projects?repo=…`, `/storage?disk=…`), and the page marks
   that row and scrolls to it (`useLinkedRow`). On a page, what is broken stands first.
-- **A thing stands in one list.** `/homelab` lists every container once, what needs you first, with everything wrong with it in words
-  and at most one button. Updates, backup trouble and address trouble are filters of that list, not pages with a list of their own.
-  `apps/web/src/containers.ts` decides what needs you, for the list, its counts and the strip.
+- **A thing stands in one list.** `/homelab` lists every container once, `/hosts` every machine and `/projects` every project:
+  what needs you first, with everything wrong with it in words and at most one button. What shows a part or another side of
+  those things (updates, disks, uncommitted) is a filter under the title with an address of its own, not a page with a list of
+  its own. `containers.ts`, `machines.ts` and `projects.ts` in `apps/web/src` decide what needs you, for the list, its counts and
+  the strip.
+- **A loose end stands with its own thing.** Uncommitted work and a failed agent job are about a project, not about the machine it is on.
+- **Notes do not ask for you.** Most projects have a branch that was never pushed: under Projects that is "worth a look".
 - **A name is a link.** A machine, project or container that has a page opens it wherever it is named (`links.tsx`). A name without
   a page stays plain text.
 - **One problem, one look.** Red and ■ is what Home calls urgent, amber and ▲ what needs a look, on every page. Waiting in a queue is
@@ -80,12 +84,12 @@ These come first where they differ from the older principles below.
 | Page | KPIs | Hero visual | Secondary |
 |---|---|---|---|
 | Home | Tiles beside the list: machines, containers, fullest disk, internet, cluster, agent jobs. What has a row in the list when something is up has no tile | The attention list under a one-sentence headline | Fix with agent; recent work |
-| Agent queue | Running · Queued · Failed 24 h · Hosts busy (Running, Queued and Hosts busy count command jobs only, not leases; lane headers show slot use) | **Flow ribbons: project queues (left) → hosts (right)**, ribbons coloured by host, line style = state (running/waiting) | Host list with `2 / 2 busy`, peak memory |
-| Storage | None: the total heads the bar | One stacked bar of all capacity coloured by host, then **per-host horizontal bars** with 25/50/75 gridlines, `used %`, `free`; tabs `All · Low space n`; sort | Proxmox storages, NAS |
-| Machines | None | Machine rows with CPU, memory and GPU bars | Last hour per machine (CPU, memory, network); machines without the daemon |
+| Agents | None: one sentence says how many run, wait and failed | **Jobs:** each lane with what holds it and what waits, then what ended; each job once. **Threads:** recent work, timeline, stacked bars per day by source | Flow ribbons from project to machine, folded |
+| Disks (Machines) | None: the total heads the bar | One stacked bar of all capacity coloured by host, then **per-host horizontal bars** with 25/50/75 gridlines, `used %`, `free`; tabs `All · Low space n`; sort | Proxmox storages, NAS |
+| Machines | None: counts sit on the filters and the strip | One list of machines and Proxmox nodes, with filters; CPU, memory and fullest disk where there is no button; a node's containers folded under it | Off on purpose and recent Proxmox tasks, folded |
 | A machine | CPU, memory, fullest disk | What needs you there | What runs, what lives there, charts, disks, processes, details |
-| Projects | Dirty · Unpushed · No remote · Stale · Untracked | Activity strip: last-commit recency per project as a dot timeline (x = days ago), coloured by host | Project rows with branch, ahead/behind glyph (↑3 ↓1), modified count chip |
-| Dev / Threads | Threads 24 h (in N projects) · Failing CI · Queued CI (oldest) · Open PRs | Stacked bars per day by source (T3 / Claude / Codex); range tabs Today · 7d · 30d · 90d | Triad lists **Projects / Hosts / Sources** each row: name, mini sparkline, count, share % |
+| Projects | None: counts sit on the filters | One list of projects, clones joined, with CI, pull requests and loose ends | Pull requests, CI runs, last activity per machine, commits per day |
+| Charts | None | One measurement of one thing over time | Every machine, last hour |
 | Homelab | None: counts sit on the filters and the strip | One list of containers, with filters | Container page with checks, details and 24 h charts |
 | Cluster | Nodes ready (segment meter) · Pods · Restarts 24 h · Throttled Pis | Pods that are not ready, with why and their logs | One table of nodes, updates, all pods, events |
 | Skills | Total · Unique · Duplicates | Bar per ecosystem (claude / agents / codex / plugin) | Searchable rows, duplicate groups |
@@ -117,7 +121,7 @@ zero-specificity floor at the end of `styles.css` only covers controls without a
 - **Recent work gallery.** A grid of the latest agent work across machines (LLM threads, PRs, agent
   jobs): title, short subtitle, an identity line `agent@host` (e.g. `claude@mbp`, `codex@vega`) in
   monospace, and a relative age. Thumbnail = host colour field + glyph + source icon (no screenshots
-  needed). Lives on Dev (a grid on wide screens) and as a strip on Overview; on phones it is a strip
+  needed). Lives under Agents, Threads (a grid on wide screens); on phones it is a strip
   everywhere.
 - **Segmented goal meter.** A row of discrete ticks filling toward a goal with the goal label at the
   end (`50 % goal`). Use for slots in use, nodes ready, backup coverage, disk headroom.

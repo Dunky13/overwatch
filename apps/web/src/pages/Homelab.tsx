@@ -1,14 +1,15 @@
 import { useState } from "react";
-import { Link, useLocation } from "react-router";
+import { Link, Navigate, useLocation } from "react-router";
 import type { z } from "zod";
-import { type OpnsenseSnapshot, type TailscaleDevice, volumeKey } from "@overwatch/protocol";
+import type { OpnsenseSnapshot, TailscaleDevice } from "@overwatch/protocol";
 import { ProxmoxGate, OpnsenseGate, TailscaleGate } from "../gate.tsx";
-import { bytes, percent, ratioPercent, relTime, uptime } from "../format.ts";
+import { bytes, percent, relTime } from "../format.ts";
 import { containers, type Filter, useFilterCounts } from "../containers.ts";
 import { gatewayUp, useOpnsenseData, useProxmoxData } from "../integrations.ts";
 import { HostLink, useLinkedRow } from "../links.tsx";
 import { CONTAINER_FILTERS } from "../nav.ts";
-import { useHomelab, useIgnoredVolumes, useOverview } from "../queries.ts";
+import { useHomelab, useOverview } from "../queries.ts";
+import { PageFilters } from "../pageFilters.tsx";
 import { PlanButton } from "../planButton.tsx";
 import { RowMenu } from "../rowMenu.tsx";
 import { MetricChart } from "../metricChart.tsx";
@@ -18,121 +19,8 @@ import { gaps, NotChecked } from "./HomelabGuest.tsx";
 import { GuestList } from "./HomelabGuests.tsx";
 import { SecurityTab } from "./HomelabSecurity.tsx";
 import { UpdatesTab } from "./HomelabUpdates.tsx";
-import { WakeSection } from "./WakeDevices.tsx";
-import { Async, Badge, Empty, ExtLink, Meter, PageHeader, Section, Time } from "../ui.tsx";
-
-function NodesTab() {
-  const ignored = new Set(useIgnoredVolumes().data?.keys);
-  return (
-    <ProxmoxGate>
-      {(p) => (
-        <>
-          <Section title="Nodes">
-            <table className="rtable">
-              <thead>
-                <tr>
-                  <th scope="col">Node</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">CPU</th>
-                  <th scope="col">Memory</th>
-                  <th scope="col">Uptime</th>
-                </tr>
-              </thead>
-              <tbody>
-                {p.nodes.map((n) => (
-                  <tr key={n.node}>
-                    <th scope="row" data-label="Node">
-                      <HostLink name={n.node}>{n.node}</HostLink>
-                    </th>
-                    <td data-label="Status">
-                      <Badge tone={n.status === "online" ? "ok" : "bad"}>{n.status}</Badge>
-                    </td>
-                    <td data-label="CPU">
-                      <div className="meter-cell">
-                        <Meter value={n.cpu * 100} label={`${n.node} CPU`} />
-                        <span className="mono small">
-                          {percent(n.cpu * 100)} of {n.maxcpu} cores
-                        </span>
-                      </div>
-                    </td>
-                    <td data-label="Memory">
-                      <div className="meter-cell">
-                        <Meter value={ratioPercent(n.mem, n.maxmem)} label={`${n.node} memory`} />
-                        <span className="mono small">
-                          {bytes(n.mem)} / {bytes(n.maxmem)}
-                        </span>
-                      </div>
-                    </td>
-                    <td data-label="Uptime">{uptime(n.uptime)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </Section>
-          <Section title="Storage">
-            <ul className="bars">
-              {p.storage
-                .filter((s) => !ignored.has(volumeKey.pve(s.node, s.storage)))
-                .map((s) => (
-                  <li key={`${s.node}/${s.storage}`}>
-                    <span>
-                      {s.storage}{" "}
-                      <span className="muted small">
-                        on <HostLink name={s.node}>{s.node}</HostLink>
-                      </span>
-                    </span>
-                    <Meter value={ratioPercent(s.used, s.total)} label={`${s.storage} used`} />
-                    <span className="mono small">
-                      {bytes(s.used)} / {bytes(s.total)}
-                    </span>
-                  </li>
-                ))}
-            </ul>
-          </Section>
-          <Section title="Recent tasks">
-            {p.tasks.length === 0 ? (
-              <Empty title="No recent tasks" />
-            ) : (
-              <table className="rtable">
-                <thead>
-                  <tr>
-                    <th scope="col">Task</th>
-                    <th scope="col">Node</th>
-                    <th scope="col">Result</th>
-                    <th scope="col">Started</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {p.tasks.slice(0, 15).map((t) => (
-                    <tr key={t.upid}>
-                      <th scope="row" data-label="Task">
-                        {t.type}
-                        <span className="muted small block">{t.user}</span>
-                      </th>
-                      <td data-label="Node">
-                        <HostLink name={t.node}>{t.node}</HostLink>
-                      </td>
-                      <td data-label="Result">
-                        {t.endedAt === null ? (
-                          <Badge tone="info">running</Badge>
-                        ) : (
-                          <Badge tone={t.status === "OK" ? "ok" : "bad"}>{t.status ?? "done"}</Badge>
-                        )}
-                      </td>
-                      <td data-label="Started">
-                        <Time iso={t.startedAt} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </Section>
-        </>
-      )}
-    </ProxmoxGate>
-  );
-}
+import { HostsPage } from "./Hosts.tsx";
+import { Async, Badge, Empty, ExtLink, PageHeader, Section, Time } from "../ui.tsx";
 
 type Interface = z.infer<typeof OpnsenseSnapshot>["interfaces"][number];
 
@@ -449,10 +337,8 @@ function Tailscale() {
 
 const TITLES = {
   security: "Security",
-  nodes: "Proxmox nodes",
   network: "Network",
   tailscale: "Tailscale",
-  wake: "Wake a device",
 } as const;
 const isTab = (id: string): id is keyof typeof TITLES => Object.hasOwn(TITLES, id);
 
@@ -469,14 +355,7 @@ function Containers({ filter }: { filter: Filter }) {
           New container
         </Link>
       </PageHeader>
-      <nav className="seg seg-wrap ct-filters" aria-label="Which containers">
-        {CONTAINER_FILTERS.map((f) => (
-          <Link key={f.id} to={f.to} aria-current={f.id === filter ? "page" : undefined}>
-            {f.label}
-            {counts[f.id] === undefined ? null : ` ${counts[f.id]}`}
-          </Link>
-        ))}
-      </nav>
+      <PageFilters label="Which containers" filters={CONTAINER_FILTERS} current={filter} counts={counts} />
       {filter === "updates" ? (
         <Async q={lab} label="Loading updates">
           {(l) => <UpdatesTab updates={l.updates} />}
@@ -565,24 +444,14 @@ function Network() {
 
 export function HomelabPage() {
   const id = useLocation().hash.slice(1);
-  const lab = useHomelab();
+  // Machines keeps the addresses these two had here.
+  if (id === "wake") return <HostsPage filter="devices" />;
+  if (id === "nodes") return <Navigate to="/hosts" replace />;
   if (!isTab(id)) return <Containers filter={CONTAINER_FILTERS.find((f) => f.id === id)?.id ?? "all"} />;
   return (
     <>
       <PageHeader title={TITLES[id]} />
-      {id === "security" ? (
-        <Security />
-      ) : id === "wake" ? (
-        <Async q={lab} label="Loading devices">
-          {(l) => <WakeSection devices={l.devices} suggestions={l.suggestions} />}
-        </Async>
-      ) : id === "nodes" ? (
-        <NodesTab />
-      ) : id === "network" ? (
-        <Network />
-      ) : (
-        <Tailscale />
-      )}
+      {id === "security" ? <Security /> : id === "network" ? <Network /> : <Tailscale />}
     </>
   );
 }

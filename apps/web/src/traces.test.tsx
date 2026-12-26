@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
 import { toolLabel, TracesPage } from "./pages/Traces.tsx";
 
 const trace = (n: number, tools: string[], source = "claude") => ({
@@ -46,7 +47,9 @@ afterEach(() => vi.unstubAllGlobals());
 const renderPage = () =>
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <TracesPage />
+      <MemoryRouter>
+        <TracesPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 

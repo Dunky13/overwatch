@@ -3,7 +3,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import type { AttentionItem, ProjectView } from "@overwatch/protocol";
 import { MemoryRouter } from "react-router";
 import { App } from "./App.tsx";
-import { mergeDays, ProjectPage, scopeOf } from "./pages/Project.tsx";
+import { mergeDays, ProjectPage } from "./pages/Project.tsx";
+import { scopeOf } from "./projects.ts";
 
 const p = (hostId: string, path: string, remote: string | null, o: { main?: string; plain?: boolean } = {}) =>
   ({

@@ -768,7 +768,7 @@ describe("CI queue health", () => {
     ]);
     expect(items.find((i) => i.title.startsWith("o/r"))).toMatchObject({
       detail: "git, branch main",
-      source: { type: "repo", id: "o/r", href: "/dev?repo=git%3Ao%2Fr" },
+      source: { type: "repo", id: "o/r", href: "/projects?repo=git%3Ao%2Fr" },
     });
   });
   it("ignores completed runs, runs without a queue time and runs not waiting for a runner", () => {

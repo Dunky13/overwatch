@@ -4,6 +4,8 @@ import { z } from "zod";
 import { Icon } from "./icons.tsx";
 import { ApiFailure } from "./api.ts";
 import { useNeedsCount } from "./containers.ts";
+import { useMachineCount } from "./machines.ts";
+import { useProjectList } from "./projects.ts";
 import { useLiveEvents, type Live } from "./events.ts";
 import { AREAS, locate } from "./nav.ts";
 import { useHomelab, useMe } from "./queries.ts";
@@ -21,7 +23,6 @@ import { OverviewPage } from "./pages/Overview.tsx";
 import { UsagePage } from "./pages/Usage.tsx";
 import { TracesPage } from "./pages/Traces.tsx";
 import { QueuePage } from "./pages/Queue.tsx";
-import { StoragePage } from "./pages/Storage.tsx";
 import { PrintPage } from "./pages/Print.tsx";
 import { ScanPage } from "./pages/Scan.tsx";
 import { ProjectPage } from "./pages/Project.tsx";
@@ -44,6 +45,14 @@ function SignIn() {
 const LIVE_LABEL: Record<Live, string> = { connecting: "Connecting", live: "Live", offline: "Offline" };
 
 const FromState = z.object({ from: z.string() });
+const PartState = z.object({ part: z.literal(true) });
+
+const Count = ({ n }: { n: number | undefined }) => (n ? <span className="subnav-count"> {n}</span> : null);
+// Read only where it shows: it needs every project, which the other areas do not load.
+const ProjectCount = () => {
+  const { all, counts } = useProjectList();
+  return <Count n={counts(all)?.needs} />;
+};
 
 function Shell() {
   const live = useLiveEvents(true);
@@ -63,7 +72,11 @@ function Shell() {
   // Move focus to the page on route change so keyboard and screen reader users land in the content.
   // A layout effect: it runs before the page's own effects, which may scroll to what a link points at.
   useLayoutEffect(() => {
-    main.current?.focus({ preventScroll: true });
+    // Another part of the same page can be another component: focus stays on the filter that was chosen.
+    const part = PartState.safeParse(state).success
+      ? main.current?.querySelector<HTMLElement>(".ct-filters [aria-current]")
+      : null;
+    (part ?? main.current)?.focus({ preventScroll: true });
     window.scrollTo(0, 0);
   }, [pathname, page, plan, project]);
   // Before the page's own header names the thing it shows, in an effect that runs later.
@@ -78,6 +91,7 @@ function Shell() {
   }, [page, label]);
   const counts: Record<string, number | undefined> = {
     "/homelab": useNeedsCount(),
+    "/hosts": useMachineCount(),
     "/homelab#security": lab.data?.findings.filter((f) => !f.acknowledged).length,
   };
   const areas = AREAS.map((a) => (
@@ -124,7 +138,7 @@ function Shell() {
               <li key={p.to}>
                 <Link to={p.to} aria-current={p === here.page ? "page" : undefined}>
                   {p.label}
-                  {counts[p.to] ? <span className="subnav-count"> {counts[p.to]}</span> : null}
+                  {p.to === "/projects" ? <ProjectCount /> : <Count n={counts[p.to]} />}
                 </Link>
               </li>
             ))}
@@ -154,6 +168,12 @@ function Projects() {
   return path ? <ProjectPage host={params.get("host")} path={path} /> : <ProjectsPage />;
 }
 
+// Alerts sent before Projects showed CI point at a repository here.
+function Dev() {
+  const { search } = useLocation();
+  return new URLSearchParams(search).has("repo") ? <Navigate to={`/projects${search}`} replace /> : <DevPage />;
+}
+
 export function App() {
   const me = useMe();
   if (me.isPending) return <Loading label="Connecting to the hub" />;
@@ -169,12 +189,12 @@ export function App() {
         <Route path="usage" element={<UsagePage />} />
         <Route path="traces" element={<TracesPage />} />
         <Route path="queue" element={<QueuePage />} />
-        <Route path="storage" element={<StoragePage />} />
+        <Route path="storage" element={<HostsPage filter="disks" />} />
         <Route path="homelab" element={<HomelabPage />} />
         <Route path="homelab/new" element={<NewContainerPage />} />
         <Route path="homelab/guests/:vmid" element={<GuestPage />} />
         <Route path="cluster" element={<ClusterPage />} />
-        <Route path="dev" element={<DevPage />} />
+        <Route path="dev" element={<Dev />} />
         <Route path="skills" element={<SkillsPage />} />
         <Route path="metrics" element={<MetricsPage />} />
         <Route path="actions" element={<ActionsPage />} />

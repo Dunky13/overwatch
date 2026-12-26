@@ -5,6 +5,8 @@ import { api } from "../api.ts";
 import { tokens } from "../format.ts";
 import { HostLink, ProjectLink } from "../links.tsx";
 import { projectName } from "../threadStats.ts";
+import { AI_FILTERS } from "../nav.ts";
+import { PageFilters } from "../pageFilters.tsx";
 import { Async, Badge, Empty, PageHeader, Section, Time } from "../ui.tsx";
 
 // MCP tools are "mcp__<server>__<tool>": shown as "server · tool", full name in the tooltip.
@@ -37,7 +39,8 @@ export function TracesPage() {
   const set = (k: keyof Filters, v: string) => setFilters({ ...filters, [k]: v });
   return (
     <>
-      <PageHeader title="Traces" />
+      <PageHeader title="AI use" />
+      <PageFilters label="Cost or requests" filters={AI_FILTERS} current="requests" />
       <p className="muted small page-intro">
         One row per model request, from the session logs on each machine: model, tokens and the tools it called. Prompts
         and replies are never collected.
