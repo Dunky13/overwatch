@@ -27,14 +27,19 @@ const DO: Hit[] = [
   { key: "do-scan", label: "Scan a page", sub: "Do", words: "document", icon: "bolt", to: "/scan" },
 ];
 const PAGES: Hit[] = AREAS.flatMap((a) =>
-  a.pages.map((p) => ({
-    key: p.to,
-    label: p.label,
-    sub: a.label === p.label ? "Page" : `Page in ${a.label}`,
-    words: p.words,
-    icon: a.icon,
-    to: p.to,
-  })),
+  a.pages.flatMap((p) => [
+    {
+      key: p.to,
+      label: p.label,
+      sub: a.label === p.label ? "Page" : `Page in ${a.label}`,
+      words: p.words,
+      icon: a.icon,
+      to: p.to,
+    },
+    ...(p.filters ?? [])
+      .filter((f) => f.to !== p.to)
+      .map((f) => ({ key: f.to, label: f.label, sub: `In ${p.label}`, words: f.words, icon: a.icon, to: f.to })),
+  ]),
 );
 
 /** Every word must occur; a hit on the start of the name comes first, then on the name, then on anything else. */

@@ -1,10 +1,11 @@
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { BackupsSection, coverAll } from "./pages/Backups.tsx";
+import { coverAll } from "./backups.ts";
+import { BackupsSection } from "./pages/Backups.tsx";
 
-const now = new Date("2026-12-17T12:00:00Z");
+const now = new Date();
 const day = (n: number) => new Date(now.getTime() - n * 86_400_000).toISOString();
 const guest = (vmid: number, name: string) => ({
   vmid,
@@ -39,7 +40,7 @@ const show = (p: Parameters<typeof BackupsSection>[0]["p"]) =>
   render(
     <QueryClientProvider client={new QueryClient()}>
       <MemoryRouter>
-        <BackupsSection p={p} now={now} />
+        <BackupsSection p={p} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -68,29 +69,15 @@ describe("backups", () => {
         errors: ["backup tasks on pve2: timeout"],
       },
     });
-    const rows = within(screen.getByRole("list", { name: "Last backup of each container" })).getAllByRole("listitem");
-    expect(rows.map((r) => within(r).getByRole("link").textContent)).toEqual(["immich", "grafana"]);
-    expect(within(rows[0] ?? document.body).getByText(/^failed/)).toBeInTheDocument();
-    expect(within(rows[0] ?? document.body).getByText("to backup-nas")).toBeInTheDocument();
-    expect(screen.getAllByText(/its job is switched off/)).toHaveLength(2);
+    const rows = within(screen.getByRole("list", { name: "Containers with backup trouble" })).getAllByRole("listitem");
+    expect(rows.map((r) => within(r).getAllByRole("link")[0]?.textContent)).toEqual(["immich", "grafana"]);
+    expect(rows[0]).toHaveTextContent(/The backup .* failed\. .* to backup-nas, its scheduled job is switched off/);
     expect(screen.getByRole("button", { name: "Switch on backup-1" })).toBeInTheDocument();
-    expect(screen.getByRole("note")).toHaveTextContent("Incomplete: backup tasks on pve2: timeout.");
-  });
-
-  it("limits the guest list until asked for more", () => {
-    show({
-      ...base,
-      guests: [],
-      backups: {
-        jobs: [],
-        guests: Array.from({ length: 12 }, (_, i) => row(200 + i, null)),
-        ...empty,
-      },
-    });
-    expect(screen.getByText("No backup jobs")).toBeInTheDocument();
-    expect(screen.getAllByText("Never")).toHaveLength(10);
-    fireEvent.click(screen.getByRole("button", { name: "Show 2 more" }));
-    expect(screen.getAllByText("Never")).toHaveLength(12);
+    // Every job is off: said once above the rows, and only the failed attempt keeps a button of its own.
+    expect(screen.getByText("Nothing is backed up now.")).toBeInTheDocument();
+    expect(within(rows[0] ?? document.body).getByRole("button")).toHaveTextContent("Back up now");
+    expect(within(rows[1] ?? document.body).queryByRole("button")).toBeNull();
+    expect(screen.getAllByRole("note")[0]).toHaveTextContent("Incomplete: backup tasks on pve2: timeout.");
   });
 
   it("shows a guest whose history could not be read as unknown, not unbacked", () => {
@@ -99,9 +86,11 @@ describe("backups", () => {
       guests: [guest(300, "acorn")],
       backups: { jobs: [], guests: [{ ...row(300, null), known: false, job: "unknown" }], ...empty },
     });
-    expect(screen.getByText("Not known")).toBeInTheDocument();
-    expect(screen.getByText(/job not known/)).toBeInTheDocument();
-    expect(screen.queryByText("Never")).toBeNull();
+    expect(
+      screen.getByText(/Part of the backup history could not be read, scheduled job not known/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/Never backed up/)).toBeNull();
+    expect(screen.queryByText("Every container has a recent backup")).toBeNull();
   });
 
   it("backs up everything with one button: the biggest job on, and the containers without a job in it, never a VM", async () => {
@@ -181,8 +170,7 @@ describe("backups", () => {
       guests: [guest(301, "grafana")],
       backups: { jobs: [], guests: [{ ...row(301, day(2)), known: false }], ...empty },
     });
-    expect(screen.getByText("history incomplete")).toBeInTheDocument();
-    expect(screen.getByText("to backup-nas")).toBeInTheDocument();
+    expect(screen.getByText(/^Last backup .* to backup-nas, .*\. The history is incomplete$/)).toBeInTheDocument();
   });
 
   it("tells a failed read from a snapshot taken before backups were collected", () => {

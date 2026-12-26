@@ -302,7 +302,7 @@ not-configured`), last poll, last error. Adding an integration = one folder + on
 8. **Wake a device** (`device.wake`): a saved device, sent by an online host on the same network (Proxmox nodes first). The web
    sends the confirmation itself: one click, because turning a device on destroys nothing. It is planned, dry-run gated and
    audited like the rest.
-9. **Align** (`homelab.align`): the chosen fixes from the Alignment page as one plan, DHCP first, then
+9. **Align** (`homelab.align`): the chosen fixes from Containers, Address trouble, as one plan, DHCP first, then
    Caddy, then container networks, each service applied once, stop at the first failure. Any route but Overwatch's own can be switched; every other fix is
    accepted only while the live records call for it: OPNsense creates a
    record when a set names an id that is gone. One confirm button, or typing `delete N` when it deletes.
@@ -358,7 +358,7 @@ containers that do not start at boot; installed protection (CrowdSec, IDS) that 
 intended: it stays listed but leaves Attention. The mark covers that situation only: another container under the same CTID,
 another drift from the plan or another upstream is a new notice. Phone alerts are sent per notice, not per item. When a source
 is unreachable, or Caddy or the service list may not be read, the Security tab says what is not checked.
-**Alignment** (`/homelab#alignment`): containers, Kea reservations and Caddy routes side by side. The container leads: the CTID
+**Alignment** (`/homelab#alignment`, the filter "Address trouble"): containers, Kea reservations and Caddy routes side by side. The container leads: the CTID
 gives MAC, VLAN and address, and the reservation carries the container's name. Public hostnames are never judged. It lists, with a
 fix where one is possible: a missing, misnamed or misplaced reservation; a MAC or VLAN that differs from the CTID; a route that
 is on while its container is stopped; routes, hostnames and plan reservations that no container uses. Not covered: VMs, routes
@@ -398,9 +398,11 @@ all defined in `src/nav.ts`; search (`⌘K`, `/`) jumps to any container, machin
 - **Home**: a one-sentence headline, the attention list, tiles, recent work. **Fix with agent** turns picked attention items
   into an editable Claude Code prompt and a copyable `cd <folder> && claude -- '<prompt>'` command; nothing runs from the
   browser.
-- **Homelab**: Containers (list with search, **New container** at `/homelab/new`, one page per container or VM at
-  `/homelab/guests/:vmid`), Updates, Alignment, Security, Backups (with a switch for disabled jobs), Network (OPNsense), Tailscale,
-  Cluster (Pi nodes, pods, spin-up). The sections of `/homelab` are in the URL hash, which alerts link to.
+- **Homelab**: Containers (one list with search: what needs you with its button, then the rest; **New container** at
+  `/homelab/new`, one page per container or VM at `/homelab/guests/:vmid`), Security, Network (OPNsense), Tailscale, Cluster (Pi
+  nodes, pods, spin-up). The filters of Containers are Needs you (`#needs`), Updates (`#updates`), Backup trouble (`#backups`,
+  with the backup jobs) and Address trouble (`#alignment`). These and the sections of `/homelab` are in the URL hash, which
+  alerts link to.
 - **Machines**: All machines (+ detail), Storage, Wake (Wake-on-LAN), Proxmox nodes, Charts (metrics).
 - **Code**: Activity (CI, PRs, issues, LLM threads), Projects (filterable table, one row per repository with its worktrees
   collapsed beneath, and one page per project at `/projects?host=<id>&path=<folder>`), Agent queue (one section per agent-heavy lane with running jobs or held leases first, then waiting

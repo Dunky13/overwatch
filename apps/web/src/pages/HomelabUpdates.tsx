@@ -135,7 +135,7 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
                       </span>
                     </label>
                     <span className="update-what">
-                      {u.error ? <Badge tone="bad">Could not check: {u.error}</Badge> : null}
+                      {u.error ? <Badge tone="warn">Could not check: {u.error}</Badge> : null}
                       {updateSummary(u) ? (
                         <Badge tone={u.os?.security ? "warn" : "info"}>{updateSummary(u)}</Badge>
                       ) : null}
@@ -157,16 +157,19 @@ export function UpdatesTab({ updates }: { updates: HomelabView["updates"] }) {
                 ))}
               </ul>
               <div className="btn-row update-actions">
-                <PlanButton
-                  className="btn btn-primary"
-                  actionId="guest.update"
-                  input={{ vmids: osIds, scope: "os" }}
-                  disabled={osIds.length === 0}
-                >
-                  {osIds.length ? `Update packages in ${osIds.length}` : "Update packages"}
-                </PlanButton>
+                {packages.length > 0 ? (
+                  <PlanButton
+                    className="btn btn-primary"
+                    actionId="guest.update"
+                    input={{ vmids: osIds, scope: "os" }}
+                    disabled={osIds.length === 0}
+                  >
+                    {osIds.length ? `Update packages in ${osIds.length}` : "Update packages"}
+                  </PlanButton>
+                ) : null}
                 {apps.length > 0 ? (
                   <PlanButton
+                    className={packages.length > 0 ? "btn" : "btn btn-primary"}
                     actionId="guest.update"
                     input={{ vmids: appIds, scope: "app" }}
                     disabled={appIds.length === 0}

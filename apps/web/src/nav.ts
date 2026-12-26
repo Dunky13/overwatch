@@ -1,3 +1,4 @@
+import type { Filter } from "./containers.ts";
 import type { IconName } from "./icons.tsx";
 
 export type Page = {
@@ -5,8 +6,24 @@ export type Page = {
   label: string;
   /** Other words people search this page by. */
   words: string;
+  /** The same list, showing a part of it. The first one is the page itself. */
+  filters?: { id: Filter; to: string; label: string; words: string }[];
 };
 export type Area = { label: string; icon: IconName; pages: [Page, ...Page[]] };
+
+// A container is in one list. What were pages of their own (Updates, Backups, Alignment) are filters of it.
+export const CONTAINER_FILTERS = [
+  { id: "all", to: "/homelab", label: "All", words: "" },
+  { id: "needs", to: "/homelab#needs", label: "Needs you", words: "containers problems attention" },
+  { id: "updates", to: "/homelab#updates", label: "Updates", words: "containers packages upgrade apt" },
+  { id: "backups", to: "/homelab#backups", label: "Backup trouble", words: "containers backups vzdump restore jobs" },
+  {
+    id: "alignment",
+    to: "/homelab#alignment",
+    label: "Address trouble",
+    words: "containers alignment routes caddy reservations dhcp kea mac hostnames mismatch",
+  },
+] satisfies Page["filters"];
 
 // The one map of the app: top bar, phone tab bar, section strip and search all read it.
 // Homelab's sections keep their #hash addresses, which alerts and bookmarks already point at.
@@ -16,15 +33,13 @@ export const AREAS: Area[] = [
     label: "Homelab",
     icon: "chip",
     pages: [
-      { to: "/homelab", label: "Containers", words: "guests lxc vm proxmox apps" },
-      { to: "/homelab#updates", label: "Updates", words: "packages upgrade apt" },
       {
-        to: "/homelab#alignment",
-        label: "Alignment",
-        words: "routes caddy reservations dhcp kea mac hostnames mismatch",
+        to: "/homelab",
+        label: "Containers",
+        words: "guests lxc vm proxmox apps updates backups alignment",
+        filters: CONTAINER_FILTERS,
       },
       { to: "/homelab#security", label: "Security", words: "notices exposed access list caddy" },
-      { to: "/homelab#backups", label: "Backups", words: "vzdump restore" },
       { to: "/homelab#network", label: "Network", words: "opnsense firewall dhcp leases gateway sites" },
       { to: "/homelab#tailscale", label: "Tailscale", words: "vpn tailnet devices" },
       { to: "/cluster", label: "Cluster", words: "k3s kubernetes raspberry pi pods nodes package updates" },

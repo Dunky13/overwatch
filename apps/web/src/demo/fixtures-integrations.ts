@@ -812,8 +812,10 @@ export const homelab: z.input<typeof HomelabView> = {
   lanes: [],
   updates: {
     guests: [
+      update(100, "dns-1", "cirrus", "adguard", "0.107.71", "0.107.71"),
       update(101, "media", "cirrus", "media", "10.11.4", "10.11.4"),
       update(102, "wiki", "cirrus", "wiki", "2.5.3", "2.6.0"),
+      update(105, "vault", "cumulus", "vaultwarden", "1.35.2", "1.35.2"),
       update(107, "paperless", "cumulus", "paperless", "2.19.6", "2.20.1"),
     ],
     unchecked: [],

@@ -3,8 +3,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { Icon } from "./icons.tsx";
 import { ApiFailure } from "./api.ts";
+import { useNeedsCount } from "./containers.ts";
 import { useLiveEvents, type Live } from "./events.ts";
-import { needsLook } from "./guestUpdates.ts";
 import { AREAS, locate } from "./nav.ts";
 import { useHomelab, useMe } from "./queries.ts";
 import { Search } from "./search.tsx";
@@ -77,10 +77,7 @@ function Shell() {
       strip.current.scrollLeft = current.offsetLeft - (strip.current.clientWidth - current.offsetWidth) / 2;
   }, [page, label]);
   const counts: Record<string, number | undefined> = {
-    "/homelab#updates": lab.data?.updates.guests.filter(needsLook).length,
-    "/homelab#alignment": lab.data
-      ? lab.data.alignment.leftovers.length + lab.data.alignment.guests.flatMap((g) => g.problems).length
-      : undefined,
+    "/homelab": useNeedsCount(),
     "/homelab#security": lab.data?.findings.filter((f) => !f.acknowledged).length,
   };
   const areas = AREAS.map((a) => (

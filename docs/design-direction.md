@@ -24,6 +24,9 @@ These come first where they differ from the older principles below.
 - **One problem, one button.** When a single action solves it, the other ways move under a fold.
 - **A problem opens at the problem.** Its link carries the item (`/cluster?pod=…`, `/dev?repo=…`, `/storage?disk=…`), and the page marks
   that row and scrolls to it (`useLinkedRow`). On a page, what is broken stands first.
+- **A thing stands in one list.** `/homelab` lists every container once, what needs you first, with everything wrong with it in words
+  and at most one button. Updates, backup trouble and address trouble are filters of that list, not pages with a list of their own.
+  `apps/web/src/containers.ts` decides what needs you, for the list, its counts and the strip.
 - **A name is a link.** A machine, project or container that has a page opens it wherever it is named (`links.tsx`). A name without
   a page stays plain text.
 - **One problem, one look.** Red and ■ is what Home calls urgent, amber and ▲ what needs a look, on every page. Waiting in a queue is
@@ -83,7 +86,7 @@ These come first where they differ from the older principles below.
 | A machine | CPU, memory, fullest disk | What needs you there | What runs, what lives there, charts, disks, processes, details |
 | Projects | Dirty · Unpushed · No remote · Stale · Untracked | Activity strip: last-commit recency per project as a dot timeline (x = days ago), coloured by host | Project rows with branch, ahead/behind glyph (↑3 ↓1), modified count chip |
 | Dev / Threads | Threads 24 h (in N projects) · Failing CI · Queued CI (oldest) · Open PRs | Stacked bars per day by source (T3 / Claude / Codex); range tabs Today · 7d · 30d · 90d | Triad lists **Projects / Hosts / Sources** each row: name, mini sparkline, count, share % |
-| Homelab | None: counts sit on the section strip | The list each section is about | Container page with checks, details and 24 h charts |
+| Homelab | None: counts sit on the filters and the strip | One list of containers, with filters | Container page with checks, details and 24 h charts |
 | Cluster | Nodes ready (segment meter) · Pods · Restarts 24 h · Throttled Pis | Pods that are not ready, with why and their logs | One table of nodes, updates, all pods, events |
 | Skills | Total · Unique · Duplicates | Bar per ecosystem (claude / agents / codex / plugin) | Searchable rows, duplicate groups |
 

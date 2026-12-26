@@ -8,21 +8,10 @@ import {
   type AlignmentView,
   type AlignProblem,
 } from "@overwatch/protocol";
+import { FIX_LABEL } from "../containers.ts";
 import { PlanButton } from "../planButton.tsx";
 import { RowMenu } from "../rowMenu.tsx";
 import { Badge, Empty, Section } from "../ui.tsx";
-
-const FIX_LABEL: Record<AlignFix["kind"], string> = {
-  "add-reservation": "Add a reservation",
-  "rename-reservation": "Rename the reservation",
-  "delete-reservation": "Delete the reservation",
-  "set-network": "Correct the network",
-  "route-off": "Switch the route off",
-  "route-on": "Switch the route on",
-  "delete-route": "Delete the route",
-  "delete-hostname": "Delete the hostname",
-  apply: "Apply again",
-};
 
 type Pick = { chosen: (p: AlignProblem) => boolean; choose: (fix: AlignFix, on: boolean) => void };
 
@@ -54,84 +43,63 @@ function Problem({ p, about, pick }: { p: AlignProblem; about: string; pick: Pic
 
 function Guests({ list, pick, label }: { list: AlignGuest[]; pick: Pick; label: string }) {
   return (
-    <table className="rtable" aria-label={label}>
-      <thead>
-        <tr>
-          <th scope="col">Container</th>
-          <th scope="col">Address</th>
-          <th scope="col">Routes</th>
-          <th scope="col">To fix</th>
-          <th scope="col">Actions</th>
-        </tr>
-      </thead>
-      <tbody>
-        {list.map((g) => {
-          // A route Overwatch cannot switch has no button: its own, or one whose hostname is off as a whole.
-          const switchable = g.routes.filter((r) => !r.own && r.siteOn);
-          return (
-            <tr key={g.vmid}>
-              <th scope="row" data-label="Container">
-                <Link to={`/homelab/guests/${g.vmid}`}>{g.name}</Link>{" "}
-                <Badge tone={g.status === "running" ? "ok" : "muted"}>{g.status}</Badge>
-                <span className="muted small block">
-                  {g.vmid} on <HostLink name={g.node}>{g.node}</HostLink>
+    <ul className="rows" aria-label={label}>
+      {list.map((g) => {
+        // A route Overwatch cannot switch has no button: its own, or one whose hostname is off as a whole.
+        const switchable = g.routes.filter((r) => !r.own && r.siteOn);
+        return (
+          <li key={g.vmid} className="row align-row">
+            <span className="row-main">
+              <Link className="name-link" to={`/homelab/guests/${g.vmid}`}>
+                <strong>{g.name}</strong>
+              </Link>
+              <span className="muted small">
+                LXC {g.vmid} on <HostLink name={g.node}>{g.node}</HostLink>
+                {g.status === "running" ? "" : `, ${g.status}`}
+              </span>
+              <span className="muted small mono">
+                {g.ip ?? "no address"} · {g.mac ?? "no MAC"}
+              </span>
+              {g.routes.map((r) => (
+                <span key={r.uuid} className="small">
+                  {r.fqdn}
+                  <span className="muted mono">{r.port ? `:${r.port}` : ""}</span>{" "}
+                  <Badge tone={r.live ? "ok" : "muted"}>{r.live ? "on" : r.held ? "off until it runs" : "off"}</Badge>
                 </span>
-              </th>
-              <td data-label="Address">
-                <div>
-                  <span className="mono">{g.ip ?? "none"}</span>
-                  <span className="muted small mono block">{g.mac ?? "no MAC"}</span>
-                </div>
-              </td>
-              <td data-label="Routes">
-                <div>
-                  {g.routes.length === 0 ? <span className="muted">none</span> : null}
-                  {g.routes.map((r) => (
-                    <span key={r.uuid} className="block">
-                      {r.fqdn} <span className="muted small mono">{r.port ? `:${r.port}` : ""}</span>{" "}
-                      <Badge tone={r.live ? "ok" : "muted"}>
-                        {r.live ? "on" : r.held ? "off until it runs" : "off"}
-                      </Badge>
-                    </span>
-                  ))}
-                </div>
-              </td>
-              <td data-label="To fix">
-                <div>
-                  {g.problems.length === 0 ? <span className="muted">nothing</span> : null}
-                  {g.problems.map((p) => (
-                    <Problem
-                      key={p.fix ? alignFixKey(p.fix) : `${p.title}:${p.detail}`}
-                      p={p}
-                      about={g.name}
-                      pick={pick}
-                    />
-                  ))}
-                </div>
-              </td>
-              <td data-label={switchable.length > 0 ? "Actions" : undefined}>
-                {switchable.length > 0 ? (
-                  <RowMenu label={`Actions for ${g.name}`}>
-                    {switchable.map((r) => (
-                      <li key={r.uuid}>
-                        <PlanButton
-                          className="menu-item"
-                          actionId="homelab.align"
-                          input={{ fixes: [{ kind: r.on ? "route-off" : "route-on", uuid: r.uuid }] }}
-                        >
-                          Switch {r.on ? "off" : "on"} {r.fqdn}
-                          {r.port ? `:${r.port}` : ""}
-                        </PlanButton>
-                      </li>
-                    ))}
-                  </RowMenu>
-                ) : null}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+              ))}
+            </span>
+            {g.problems.length > 0 ? (
+              <div className="align-fixes">
+                {g.problems.map((p) => (
+                  <Problem
+                    key={p.fix ? alignFixKey(p.fix) : `${p.title}:${p.detail}`}
+                    p={p}
+                    about={g.name}
+                    pick={pick}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {switchable.length > 0 ? (
+              <RowMenu label={`Actions for ${g.name}`}>
+                {switchable.map((r) => (
+                  <li key={r.uuid}>
+                    <PlanButton
+                      className="menu-item"
+                      actionId="homelab.align"
+                      input={{ fixes: [{ kind: r.on ? "route-off" : "route-on", uuid: r.uuid }] }}
+                    >
+                      Switch {r.on ? "off" : "on"} {r.fqdn}
+                      {r.port ? `:${r.port}` : ""}
+                    </PlanButton>
+                  </li>
+                ))}
+              </RowMenu>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -185,7 +153,7 @@ export function AlignmentTab({ view }: { view: AlignmentView }) {
         </div>
       ) : null}
       {off.length > 0 ? (
-        <Section title={`Containers to align (${off.length})`}>
+        <Section title={`To align (${off.length})`}>
           <Guests list={off} pick={pick} label="Containers to align" />
         </Section>
       ) : view.notChecked.length === 0 ? (
@@ -211,9 +179,10 @@ export function AlignmentTab({ view }: { view: AlignmentView }) {
         </Section>
       ) : null}
       {fine.length > 0 ? (
-        <Section title={`In order (${fine.length})`}>
+        <details className="drill">
+          <summary>In order ({fine.length}), with their addresses and routes</summary>
           <Guests list={fine} pick={pick} label="Containers in order" />
-        </Section>
+        </details>
       ) : null}
     </>
   );

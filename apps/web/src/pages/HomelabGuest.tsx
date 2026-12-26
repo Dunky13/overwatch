@@ -1,7 +1,16 @@
 import type { ReactElement, ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import type { z } from "zod";
-import type { Finding, GuestUpdateView, HomelabView, OpnsenseSnapshot, ProxmoxSnapshot } from "@overwatch/protocol";
+import type {
+  AttentionItem,
+  Finding,
+  GuestUpdateView,
+  HomelabView,
+  OpnsenseSnapshot,
+  ProxmoxSnapshot,
+} from "@overwatch/protocol";
+import { DoButton, STATUS } from "../containerRow.tsx";
+import { fromHome } from "../containers.ts";
 import { bytes, relTime, uptime } from "../format.ts";
 import { ProxmoxGate } from "../gate.tsx";
 import { oldCheck, staleLists, updateSummary } from "../guestUpdates.ts";
@@ -10,27 +19,24 @@ import { HostLink } from "../links.tsx";
 import { MetricChart } from "../metricChart.tsx";
 import { PlanButton } from "../planButton.tsx";
 import { OldDaemon } from "./Hosts.tsx";
-import { useHomelab } from "../queries.ts";
+import { useHomelab, useOverview } from "../queries.ts";
 import { Empty, ExtLink, PageHeader, Section, type Tone } from "../ui.tsx";
-import { backupState, staleBackup } from "./Backups.tsx";
+import { backupFix, backupState, backupText } from "../backups.ts";
 import { Findings } from "./HomelabSecurity.tsx";
 
 type Pve = z.infer<typeof ProxmoxSnapshot>;
 export type Guest = Pve["guests"][number];
 type Opn = z.infer<typeof OpnsenseSnapshot>;
 
-export const addressOf = (g: Guest, opn: Opn | null) => {
+export const addressOf = (g: Guest, opn: Opn | null, lab: HomelabView | undefined) => {
   const mac = g.config?.mac;
   const known = [...(opn?.keaReservations ?? []), ...(opn?.keaLeases ?? []), ...(opn?.arp ?? [])];
-  return g.config?.ip ?? (mac ? known.find((x) => x.mac.toLowerCase() === mac)?.ip : undefined) ?? null;
-};
-
-const STATUS: Record<Tone, [glyph: string, word: string]> = {
-  ok: ["●", "Good"],
-  info: ["◆", "Note"],
-  warn: ["▲", "Needs attention"],
-  bad: ["■", "Problem"],
-  muted: ["○", "Not known"],
+  return (
+    g.config?.ip ??
+    (mac ? known.find((x) => x.mac.toLowerCase() === mac)?.ip : undefined) ??
+    lab?.alignment.guests.find((x) => x.vmid === g.vmid)?.ip ??
+    null
+  );
 };
 
 /** What could not be read right now, so nothing below it passes for checked. */
@@ -112,7 +118,7 @@ function updateChecks({
       key="packages"
       tone={
         u.error
-          ? "bad"
+          ? "warn"
           : u.os?.security
             ? "warn"
             : pending
@@ -181,44 +187,50 @@ function updateChecks({
 
 function backupCheck({ g, p }: { g: Guest; p: Pve }): Checked {
   const b = p.backups?.guests.find((x) => x.vmid === g.vmid);
-  const [job, ...others] = p.backups?.jobs ?? [];
-  const link =
-    b?.job === "none" && job && others.length === 0 ? (
-      <PlanButton actionId="proxmox.backup-job" input={{ jobId: job.id, addVmids: [g.vmid] }}>
-        Add to backup job
-      </PlanButton>
-    ) : b && ((b.lastAttempt && !b.lastAttempt.ok) || (b.known && staleBackup(b.lastOkAt))) ? (
-      <PlanButton className="btn btn-primary" actionId="proxmox.backup-now" input={{ vmid: g.vmid }}>
-        Back up now
-      </PlanButton>
-    ) : (
-      <Link className="btn" to="/homelab#backups">
-        Backups
-      </Link>
-    );
-  if (!b)
-    return (
-      <Check key="backup" tone="muted" title="Backup" action={link}>
-        {p.backupsError ?? "Not read yet."}
-      </Check>
-    );
-  const schedule = {
-    enabled: "in a scheduled job",
-    disabled: "its scheduled job is switched off",
-    none: "in no scheduled job",
-    unknown: "scheduled job not known",
-  }[b.job];
+  const fix = b && backupFix(b, p);
+  const link = fix ? (
+    <DoButton fix={fix} name={g.name} primary />
+  ) : (
+    <Link className="btn" to="/homelab#backups">
+      Backups
+    </Link>
+  );
   return (
-    <Check key="backup" tone={backupState(b).tone} title="Backup" action={link}>
-      {b.lastAttempt && !b.lastAttempt.ok ? `The attempt ${relTime(b.lastAttempt.at)} failed. ` : null}
-      {b.lastOkAt
-        ? `Last one ${relTime(b.lastOkAt)}${b.lastOkStorage ? ` to ${b.lastOkStorage}` : ""}`
-        : b.known
-          ? "Never backed up, as far as Proxmox remembers"
-          : "Part of the history could not be read"}
-      , {schedule}.{b.lastOkAt && !b.known ? " The history is incomplete." : null}
+    <Check key="backup" tone={b ? backupState(b).tone : "muted"} title="Backup" action={link}>
+      {b ? `${backupText(b)}.` : (p.backupsError ?? "Not read yet.")}
     </Check>
   );
+}
+
+/** Whether its address, DHCP reservation and routes agree. Nothing for a machine that is not part of that. */
+function addressCheck(g: Guest, lab: HomelabView | undefined): Checked[] {
+  const a = lab?.alignment.guests.find((x) => x.vmid === g.vmid);
+  if (!lab || !a) return [];
+  const unread = lab.alignment.notChecked;
+  return [
+    <Check
+      key="address"
+      tone={a.problems.length > 0 ? "info" : unread.length > 0 ? "muted" : "ok"}
+      title="Address and routes"
+      action={
+        a.problems.length > 0 ? (
+          <Link className="btn" to="/homelab#alignment">
+            Choose what to fix
+          </Link>
+        ) : null
+      }
+    >
+      {a.problems.length > 0
+        ? a.problems.map((x) => (
+            <span key={`${x.title}:${x.detail}`} className="block">
+              {x.title}. {x.detail}
+            </span>
+          ))
+        : unread.length > 0
+          ? `Not checked: ${unread.join("; ")}.`
+          : "They match its ID and its name"}
+    </Check>,
+  ];
 }
 
 function accessCheck({
@@ -290,6 +302,7 @@ export function GuestDetail({
   p,
   opn,
   lab,
+  attention,
   opnDown = false,
   labFailed = false,
 }: {
@@ -297,11 +310,12 @@ export function GuestDetail({
   p: Pve;
   opn: Opn | null;
   lab: HomelabView | undefined;
+  attention?: AttentionItem[] | undefined;
   opnDown?: boolean;
   labFailed?: boolean;
 }) {
   const up = g.status === "running";
-  const ip = addressOf(g, opn);
+  const ip = addressOf(g, opn, lab);
   const findings: Finding[] = lab?.findings.filter((f) => f.vmid === g.vmid) ?? [];
   const power = (op: "shutdown" | "reboot" | "start", text: string, className = "btn") => (
     <PlanButton className={className} actionId="proxmox.power" input={{ vmid: g.vmid, op }}>
@@ -336,6 +350,11 @@ export function GuestDetail({
       <NotChecked what={gaps(p, opnDown, labFailed)} />
       <ul className="checks" aria-label="How it is doing">
         {worstFirst([
+          ...fromHome(attention, g).map((n) => (
+            <Check key={n.text} tone={n.tone} title={n.text}>
+              {n.advice}
+            </Check>
+          )),
           up || g.status === "stopped" ? (
             <Check key="state" tone={up ? "ok" : "info"} title={up ? "Running" : "Stopped"}>
               {up ? `For ${uptime(g.uptime)}` : "Nothing it serves can be reached."}
@@ -356,6 +375,7 @@ export function GuestDetail({
             oldDaemon: lab?.updates.unchecked.find((x) => x.node === g.node)?.oldDaemon,
           }),
           backupCheck({ g, p }),
+          ...addressCheck(g, lab),
           accessCheck({
             g,
             ip,
@@ -399,6 +419,7 @@ export function GuestPage() {
   const vmid = Number(useParams().vmid);
   const opn = useOpnsenseData();
   const lab = useHomelab();
+  const attention = useOverview().data?.attention;
   return (
     <ProxmoxGate>
       {(p) => {
@@ -410,6 +431,7 @@ export function GuestPage() {
             opn={opn.data}
             opnDown={opn.status?.status === "error"}
             lab={lab.data}
+            attention={attention}
             labFailed={lab.isError}
           />
         ) : (

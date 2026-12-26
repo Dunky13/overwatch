@@ -4,14 +4,16 @@ import type { z } from "zod";
 import { type OpnsenseSnapshot, type TailscaleDevice, volumeKey } from "@overwatch/protocol";
 import { ProxmoxGate, OpnsenseGate, TailscaleGate } from "../gate.tsx";
 import { bytes, percent, ratioPercent, relTime, uptime } from "../format.ts";
+import { containers, type Filter, useFilterCounts } from "../containers.ts";
 import { gatewayUp, useOpnsenseData, useProxmoxData } from "../integrations.ts";
 import { HostLink, useLinkedRow } from "../links.tsx";
-import { useHomelab, useIgnoredVolumes } from "../queries.ts";
+import { CONTAINER_FILTERS } from "../nav.ts";
+import { useHomelab, useIgnoredVolumes, useOverview } from "../queries.ts";
 import { PlanButton } from "../planButton.tsx";
 import { RowMenu } from "../rowMenu.tsx";
 import { MetricChart } from "../metricChart.tsx";
 import { AlignmentTab } from "./HomelabAlignment.tsx";
-import { BackupsSection } from "./Backups.tsx";
+import { BackupBanner, BackupsSection } from "./Backups.tsx";
 import { gaps, NotChecked } from "./HomelabGuest.tsx";
 import { GuestList } from "./HomelabGuests.tsx";
 import { SecurityTab } from "./HomelabSecurity.tsx";
@@ -446,10 +448,7 @@ function Tailscale() {
 }
 
 const TITLES = {
-  updates: "Updates",
-  alignment: "Alignment",
   security: "Security",
-  backups: "Backups",
   nodes: "Proxmox nodes",
   network: "Network",
   tailscale: "Tailscale",
@@ -457,9 +456,12 @@ const TITLES = {
 } as const;
 const isTab = (id: string): id is keyof typeof TITLES => Object.hasOwn(TITLES, id);
 
-function Containers() {
+function Containers({ filter }: { filter: Filter }) {
   const lab = useHomelab();
   const opn = useOpnsenseData();
+  const overview = useOverview();
+  const pve = useProxmoxData();
+  const counts = useFilterCounts();
   return (
     <>
       <PageHeader title="Containers">
@@ -467,20 +469,56 @@ function Containers() {
           New container
         </Link>
       </PageHeader>
-      <ProxmoxGate>
-        {(p) => (
-          <>
-            <NotChecked what={gaps(p, opn.status?.status === "error", lab.isError)} />
-            <GuestList
-              guests={p.guests.filter((g) => !g.template)}
-              opn={opn.data}
-              updates={lab.data?.updates.guests ?? []}
-              findings={lab.data?.findings ?? []}
-              backups={p.backups?.guests ?? []}
-            />
-          </>
-        )}
-      </ProxmoxGate>
+      <nav className="seg seg-wrap ct-filters" aria-label="Which containers">
+        {CONTAINER_FILTERS.map((f) => (
+          <Link key={f.id} to={f.to} aria-current={f.id === filter ? "page" : undefined}>
+            {f.label}
+            {counts[f.id] === undefined ? null : ` ${counts[f.id]}`}
+          </Link>
+        ))}
+      </nav>
+      {filter === "updates" ? (
+        <Async q={lab} label="Loading updates">
+          {(l) => <UpdatesTab updates={l.updates} />}
+        </Async>
+      ) : filter === "alignment" ? (
+        <Async q={lab} label="Loading addresses">
+          {(l) => <AlignmentTab view={l.alignment} />}
+        </Async>
+      ) : filter === "backups" ? (
+        <ProxmoxGate>{(p) => <BackupsSection p={p} />}</ProxmoxGate>
+      ) : (
+        <ProxmoxGate>
+          {(p) => {
+            const missing = [
+              ...gaps(p, opn.status?.status === "error", lab.isError),
+              opn.data && !opn.data.caddy.sites ? "Who can open them is not checked: Caddy could not be read." : null,
+              lab.data?.alignment.notChecked.length
+                ? `Addresses and routes: not checked are ${lab.data.alignment.notChecked.join("; ")}.`
+                : null,
+              overview.isError ? "What Home knows about them could not be loaded." : null,
+            ];
+            return (
+              <>
+                <NotChecked what={missing} />
+                <BackupBanner p={p} />
+                <GuestList
+                  list={containers({ p, lab: lab.data, attention: overview.data?.attention })}
+                  opn={opn.data}
+                  lab={lab.data}
+                  onlyNeeds={filter === "needs"}
+                  complete={
+                    missing.every((x) => x === null) &&
+                    Boolean(lab.data && overview.data) &&
+                    // The last reading stays on screen while polls fail; the gate says so above it.
+                    pve.status?.status !== "error"
+                  }
+                />
+              </>
+            );
+          }}
+        </ProxmoxGate>
+      )}
     </>
   );
 }
@@ -528,22 +566,12 @@ function Network() {
 export function HomelabPage() {
   const id = useLocation().hash.slice(1);
   const lab = useHomelab();
-  if (!isTab(id)) return <Containers />;
+  if (!isTab(id)) return <Containers filter={CONTAINER_FILTERS.find((f) => f.id === id)?.id ?? "all"} />;
   return (
     <>
       <PageHeader title={TITLES[id]} />
-      {id === "updates" ? (
-        <Async q={lab} label="Loading updates">
-          {(l) => <UpdatesTab updates={l.updates} />}
-        </Async>
-      ) : id === "alignment" ? (
-        <Async q={lab} label="Loading alignment">
-          {(l) => <AlignmentTab view={l.alignment} />}
-        </Async>
-      ) : id === "security" ? (
+      {id === "security" ? (
         <Security />
-      ) : id === "backups" ? (
-        <ProxmoxGate>{(p) => <BackupsSection p={p} />}</ProxmoxGate>
       ) : id === "wake" ? (
         <Async q={lab} label="Loading devices">
           {(l) => <WakeSection devices={l.devices} suggestions={l.suggestions} />}

@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { AlignmentView, Finding, GuestUpdateView, HomelabView, LaneView } from "@overwatch/protocol";
 import { HomelabPage } from "./pages/Homelab.tsx";
 import { GuestDetail } from "./pages/HomelabGuest.tsx";
-import { backupState } from "./pages/Backups.tsx";
+import { backupState } from "./backups.ts";
 import { ContainerForm } from "./pages/NewContainer.tsx";
 import { AlignmentTab } from "./pages/HomelabAlignment.tsx";
 import { SecurityTab } from "./pages/HomelabSecurity.tsx";
@@ -514,10 +514,15 @@ describe("container page", () => {
   });
 
   it("does not hide a failed attempt or a job that is off behind an older good backup", () => {
-    const failed = withBackup({ lastOkAt: day(3), lastAttempt: { at: day(1), ok: false }, job: "disabled" });
+    const failed = withBackup({
+      lastOkAt: day(3),
+      lastOkStorage: "nas",
+      lastAttempt: { at: day(1), ok: false },
+      job: "disabled",
+    });
     show(<GuestDetail g={guest} p={failed} opn={opn([])} lab={lab()} />);
-    expect(checks()[0]).toHaveTextContent(/Backup: Needs attention.*The attempt 1d ago failed/);
-    expect(within(checks()[0] ?? document.body).getByRole("button", { name: "Back up now" })).toBeEnabled();
+    expect(checks()[0]).toHaveTextContent(/Backup: Needs attention.*The backup 1d ago failed/);
+    expect(within(checks()[0] ?? document.body).getByRole("button", { name: /^Back up now/ })).toBeEnabled();
     // What the job list says stays certain when part of the history could not be read.
     expect(backupState({ ...backup, lastOkAt: day(1), job: "disabled", known: false })).toEqual({
       tone: "warn",
@@ -539,6 +544,45 @@ describe("container page", () => {
     expect(spoken()).toEqual([": Needs attention", ": Needs attention", ": Not known", ": Not known"]);
     expect(screen.getByRole("note")).toHaveTextContent("OPNsense cannot be reached");
     expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+  });
+
+  it("has its address and routes, and says how to solve what Home found", () => {
+    const align: HomelabView["alignment"] = {
+      ...noAlignment,
+      guests: [
+        {
+          vmid: 641,
+          name: "notes",
+          node: "pve",
+          status: "stopped",
+          mac: null,
+          ip: null,
+          routes: [],
+          problems: [{ title: "Reserved as old", detail: "Should say notes.", fix: null, effect: "none" }],
+        },
+      ],
+    };
+    const stopped = {
+      id: "guest-stopped:641",
+      severity: "warn" as const,
+      kind: "guest-stopped",
+      title: "",
+      detail: "",
+      source: { type: "guest" as const, id: "641", href: "/" },
+    };
+    show(
+      <GuestDetail
+        g={{ ...guest, status: "stopped" }}
+        p={p}
+        opn={opn([])}
+        lab={lab({ alignment: align })}
+        attention={[stopped]}
+      />,
+    );
+    const text = checks().map((c) => c.textContent);
+    expect(text[0]).toMatch(/It ran yesterday, and does not now.*Start it, or leave it off/);
+    expect(text.join()).toContain("Reserved as old. Should say notes.");
+    expect(screen.getByRole("link", { name: "Choose what to fix" })).toHaveAttribute("href", "/homelab#alignment");
   });
 
   it("finds a site by the container's name and accepts one marked as intended", () => {

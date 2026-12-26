@@ -9,7 +9,9 @@ describe("locate", () => {
   it("finds the page an address belongs to", () => {
     expect(at("/")).toBe("Home > Home");
     expect(at("/homelab")).toBe("Homelab > Containers");
-    expect(at("/homelab#backups")).toBe("Homelab > Backups");
+    // Once a page of its own, now a filter: alerts and bookmarks still open it.
+    expect(at("/homelab#backups")).toBe("Homelab > Containers");
+    expect(at("/homelab#security")).toBe("Homelab > Security");
     expect(at("/homelab/guests/614")).toBe("Homelab > Containers");
     expect(at("/homelab#nodes")).toBe("Machines > Proxmox nodes");
     expect(at("/hosts/abc?tab=x#disks")).toBe("Machines > All machines");
@@ -19,6 +21,7 @@ describe("locate", () => {
     const all = AREAS.flatMap((a) => a.pages.map((p) => p.to));
     expect(new Set(all).size).toBe(all.length);
     for (const to of all) expect(locate(to)?.page.to).toBe(to);
+    for (const p of AREAS.flatMap((a) => a.pages)) for (const f of p.filters ?? []) expect(locate(f.to)?.page).toBe(p);
   });
 });
 

@@ -1,120 +1,110 @@
 import { useState } from "react";
-import { Link } from "react-router";
 import type { z } from "zod";
-import type { Finding, GuestUpdateView, OpnsenseSnapshot, ProxmoxSnapshot } from "@overwatch/protocol";
+import type { HomelabView, OpnsenseSnapshot } from "@overwatch/protocol";
+import { ContainerRow, DoButton } from "../containerRow.tsx";
+import { type ContainerInfo, toneOf } from "../containers.ts";
 import { ratioPercent } from "../format.ts";
-import { updateSummary } from "../guestUpdates.ts";
-import { Icon } from "../icons.tsx";
-import { Badge, Empty } from "../ui.tsx";
-import { backupState, staleBackup } from "./Backups.tsx";
+import { Empty, Section } from "../ui.tsx";
 import { MeterCell } from "./Hosts.tsx";
-import { addressOf, type Guest } from "./HomelabGuest.tsx";
+import { addressOf } from "./HomelabGuest.tsx";
 
+function Row({ c, ip }: { c: ContainerInfo; ip: string | null }) {
+  const { g, needs, facts } = c;
+  const todo = needs.find((n) => n.fix);
+  return (
+    <ContainerRow
+      vmid={g.vmid}
+      name={g.name}
+      guest={g}
+      ip={ip}
+      tone={toneOf(c)}
+      // What needs you is what the row is about; the rest is on its page.
+      lines={needs.length > 0 ? needs.map((n) => n.text) : facts.length > 0 ? [facts.join(", ")] : []}
+    >
+      {todo?.fix ? (
+        <DoButton fix={todo.fix} name={g.name} primary={todo.tone !== "info"} />
+      ) : needs.length === 0 && g.status === "running" ? (
+        <span className="row-bars">
+          <MeterCell name="CPU" value={g.cpu * 100} label={`${g.name} CPU`} />
+          {g.maxmem > 0 ? (
+            <MeterCell name="Mem" value={ratioPercent(g.mem, g.maxmem)} label={`${g.name} memory`} />
+          ) : null}
+        </span>
+      ) : null}
+    </ContainerRow>
+  );
+}
+
+/** Every container and VM once, with all there is to say about it: first what needs you, then the rest. */
 export function GuestList({
-  guests,
+  list,
   opn,
-  updates,
-  findings,
-  backups,
+  lab,
+  onlyNeeds = false,
+  complete,
 }: {
-  guests: Guest[];
+  list: ContainerInfo[];
   opn: z.infer<typeof OpnsenseSnapshot> | null;
-  updates: GuestUpdateView[];
-  findings: Finding[];
-  backups: NonNullable<z.infer<typeof ProxmoxSnapshot>["backups"]>["guests"];
+  lab: HomelabView | undefined;
+  onlyNeeds?: boolean;
+  /** Everything could be read, so what has no problem may be called fine. */
+  complete: boolean;
 }) {
   const [query, setQuery] = useState("");
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  const rows = guests
-    .toSorted((a, b) => a.vmid - b.vmid)
-    .map((g) => ({ g, ip: addressOf(g, opn) }))
-    .filter(({ g, ip }) => {
+  const rows = list
+    .map((c) => ({ c, ip: addressOf(c.g, opn, lab) }))
+    .filter(({ c, ip }) => {
+      const { g } = c;
       const vlan = g.config?.vlan ? `vlan ${g.config.vlan}` : "";
       const text = [g.name, g.vmid, g.node, g.type, g.status, ip ?? "", vlan, ...g.tags].join(" ").toLowerCase();
       return words.every((w) => text.includes(w));
     });
-  const unsafe = new Set(backups.filter((b) => b.known && staleBackup(b.lastOkAt)).map((b) => b.vmid));
-  // When it is true for all of them, it is one problem: said once, not on every row.
-  const allUnsafe = guests.length > 1 && guests.every((g) => unsafe.has(g.vmid));
+  const needs = rows.filter(({ c }) => c.needs.length > 0);
+  const rest = rows.filter(({ c }) => c.needs.length === 0);
+  const sure = complete && list.every((c) => c.needs.length > 0 || !c.unsure);
+  const nothing = query
+    ? onlyNeeds && rest.length > 0
+      ? `${rest.length === 1 ? rest[0]?.c.g.name : `${rest.length} containers that match`} ${rest.length === 1 ? "does" : "do"} not need you`
+      : `Nothing matches "${query}"`
+    : sure
+      ? "Nothing needs you"
+      : "No problem found, but not everything is checked";
+  if (list.length === 0) return <Empty title="No containers yet" />;
   return (
     <>
-      {allUnsafe ? (
-        <p className="banner banner-warn">
-          <strong>None of these has a recent backup.</strong> <Link to="/homelab#backups">Backups</Link>
-        </p>
-      ) : null}
       <div className="list-tools">
         <input
           type="search"
           aria-label="Find a container"
-          placeholder="Find by name, ID, IP or node"
+          placeholder="Find by name, ID, IP or machine"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         <span className="muted small" role="status">
           {query
-            ? `${rows.length} of ${guests.length}`
-            : `${guests.filter((g) => g.status === "running").length} of ${guests.length} running`}
+            ? `${onlyNeeds ? needs.length : rows.length} of ${onlyNeeds ? list.filter((c) => c.needs.length > 0).length : list.length}`
+            : `${list.filter((c) => c.g.status === "running").length} of ${list.length} running`}
         </span>
       </div>
-      {rows.length === 0 ? (
-        <Empty title={guests.length === 0 ? "No containers yet" : `Nothing matches "${query}"`} />
-      ) : (
-        <ul className="rows">
-          {rows.map(({ g, ip }) => {
-            const up = g.status === "running";
-            const u = updates.find((x) => x.vmid === g.vmid);
-            const packages = u ? updateSummary(u) : null;
-            const notices = findings.filter((f) => !f.acknowledged && f.vmid === g.vmid).length;
-            const backup = backups.find((b) => b.vmid === g.vmid);
-            const problem = backup ? backupState(backup).problem : null;
-            // "No recent backup" is said above when it goes for all; a failed attempt is news of its own.
-            const flagged = allUnsafe && problem !== "Backup failed" ? null : problem;
-            return (
-              <li key={g.vmid} className="row guest-row">
-                <Link to={`/homelab/guests/${g.vmid}`} className="row-link">
-                  <span className="row-main">
-                    <strong>{g.name}</strong>
-                    <span className="muted small">
-                      {[`${g.type === "lxc" ? "LXC" : "VM"} ${g.vmid}`, g.node, ip].filter(Boolean).join(" · ")}
-                    </span>
-                    {packages || u?.appUpdate || notices || flagged ? (
-                      <span className="small guest-notes">
-                        {packages ? <Badge tone={u?.os?.security ? "warn" : "info"}>{packages}</Badge> : null}
-                        {u?.appUpdate ? (
-                          <Badge tone="info">
-                            {u.app?.slug} {u.latest?.version}
-                          </Badge>
-                        ) : null}
-                        {flagged ? <Badge tone="warn">{flagged}</Badge> : null}
-                        {notices ? (
-                          <Badge tone="warn">
-                            {notices === 1 ? "1 security notice" : `${notices} security notices`}
-                          </Badge>
-                        ) : null}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className={`row-status st-${up ? "ok" : "not-configured"}`}>
-                    <i aria-hidden="true" />
-                    {up ? "Running" : g.status}
-                  </span>
-                  <span className="row-bars">
-                    {up ? (
-                      <>
-                        <MeterCell name="CPU" value={g.cpu * 100} label={`${g.name} CPU`} />
-                        {g.maxmem > 0 ? (
-                          <MeterCell name="Mem" value={ratioPercent(g.mem, g.maxmem)} label={`${g.name} memory`} />
-                        ) : null}
-                      </>
-                    ) : null}
-                  </span>
-                  <Icon name="chevron" size={12} />
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+      {needs.length === 0 && (onlyNeeds || rest.length === 0) ? <Empty title={nothing} /> : null}
+      {[
+        { title: "Needs you", part: needs },
+        {
+          title: "No problem found, but not everything is checked",
+          part: onlyNeeds ? [] : rest.filter(({ c }) => c.unsure || !complete),
+        },
+        { title: "Fine", part: onlyNeeds ? [] : rest.filter(({ c }) => !c.unsure && complete) },
+      ].map(({ title, part }) =>
+        part.length > 0 ? (
+          <Section key={title} title={title}>
+            <ul className="rows" aria-label={title}>
+              {part.map(({ c, ip }) => (
+                <Row key={c.g.vmid} c={c} ip={ip} />
+              ))}
+            </ul>
+          </Section>
+        ) : null,
       )}
     </>
   );

@@ -146,7 +146,7 @@ export function computeFindings(
         vmid: null,
         severity: "warn",
         title: `${s.fqdn} points at nothing`,
-        detail: `No container or device uses ${dead.map((u) => u.host).join(", ")}. The next container that gets the address is published under this name${s.gate ? "" : ", open to everyone"}. ${dead.length === s.upstreams.length ? "Remove it under Alignment." : "Remove that address in Caddy."}`,
+        detail: `No container or device uses ${dead.map((u) => u.host).join(", ")}. The next container that gets the address is published under this name${s.gate ? "" : ", open to everyone"}. ${dead.length === s.upstreams.length ? "Remove it under Containers, Address trouble." : "Remove that address in Caddy."}`,
       });
     else if (s.gate === null)
       out.push({

@@ -321,7 +321,7 @@ async function plan(input: z.infer<typeof Input>, ctx: ActionContext): Promise<P
     const job = (await pve.get(`/cluster/backup/${encodeURIComponent(site.vzdumpJob)}`, BackupJob)).data;
     if (job.enabled === 0)
       warnings.push(
-        `Backup job ${site.vzdumpJob} is switched off: the new container is NOT backed up until you switch it on under Backups.`,
+        `Backup job ${site.vzdumpJob} is switched off: the new container is NOT backed up until you switch it on under Containers, Backup trouble.`,
       );
     const members = (job.vmid ?? "")
       .split(",")

@@ -97,7 +97,7 @@ cluster last. A Pi that is off does it when it is next on. It needs daemon 0.1.7
 4. Keep `OVERWATCH_DRY_RUN=true` until a plan looks right; only the literal `false` enables live writes.
 
 A second Proxmox node works the same way: repeat steps 1 to 3 there. Until then its containers are listed as "not checked" on
-Homelab, Updates, and the node cannot be picked for a new container. Which nodes take new containers, on which VLAN and
+Containers, Updates, and the node cannot be picked for a new container. Which nodes take new containers, on which VLAN and
 bridge, is `SITE_LANES` in `hub.env` (it replaces `SITE_KEA_SUBNET`, which is ignored now).
 
 New containers, container updates and Wake-on-LAN need daemon **0.1.5** or newer on the node.
